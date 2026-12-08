@@ -1,18 +1,23 @@
 /** Organizer and registry-admin commands. */
-import { getAddress, isHex, parseUnits } from 'viem';
+import { getAddress, isAddress, isHex, parseUnits } from 'viem';
 import {
+  ANY_USD,
   attestationRef,
   BNB_TOKEN,
   chainNow,
+  coinList,
   computeSettlesAt,
   detailsDataURI,
   formatAmount,
   getEvent,
   getOrganizerStatus,
-  getTokenInfo,
+  getUsdStablecoins,
   getWithdrawable,
+  getWithdrawableByToken,
   listEvents,
   NATIVE_TOKEN,
+  parseUsd,
+  pickPaymentToken,
   prepareApproveOrganizer,
   prepareCancel,
   prepareCreateEvent,
@@ -20,9 +25,13 @@ import {
   preparePause,
   prepareRevokeScanner,
   prepareWithdraw,
+  resolveTokenInfo,
   settlementPolicy,
+  USD_PRICE,
   validateEventParams,
   type EventParamsInput,
+  type TokenInfo,
+  type WithdrawableByToken,
 } from '@zylo/sdk';
 import { bookingContext, clean, fmtRelative, fmtTime, parseId, parseIntOption, printJson, program, resolveAddress, table } from './context.ts';
 import { runWrite, writeOptions } from './write.ts';
@@ -66,8 +75,9 @@ writeOptions(
     .option('--details-json <json>', 'full details JSON (overrides --venue/--description); stored as a data: URI with its keccak256 hash')
     .option('--details-uri <uri>', 'external details URI (https:// or ipfs://) instead of an on-chain data: URI')
     .option('--details-hash <bytes32>', 'keccak256 of the external details JSON (with --details-uri)')
-    .option('--price <amount>', 'price per ticket in BNB (or in --token units); 0 = free', '0')
-    .option('--token <address>', 'allow-listed ERC-20 payment token instead of BNB')
+    .option('--price <amount>', 'price per ticket: BNB, US dollars with --currency usd (e.g. 5 or 5.50), or --token units; 0 = free', '0')
+    .option('--currency <usd|bnb|address>', 'usd: priced in US dollars, guests pay with any accepted USD stablecoin; bnb (default); or an allow-listed ERC-20 address')
+    .option('--token <address>', 'allow-listed ERC-20 payment token instead of BNB (same as --currency <address>)')
     .option('--capacity <n>', 'total seats', '100')
     .option('--cap <n>', 'max tickets one Agent ID wallet may hold', '2')
     .option('--return-fee-bps <n>', 'fee kept from voluntary-return refunds, in basis points (max 2000 = 20%)', '0')
@@ -86,6 +96,7 @@ writeOptions(
     detailsUri?: string;
     detailsHash?: string;
     price: string;
+    currency?: string;
     token?: string;
     capacity: string;
     cap: string;
@@ -102,7 +113,22 @@ writeOptions(
     const ctx = bookingContext();
     await runWrite(ctx, o, async (from) => {
       const now = await chainNow(ctx.client);
-      const token = o.token ? await getTokenInfo(ctx.client, getAddress(o.token)) : BNB_TOKEN;
+      const currency = (o.currency ?? o.token ?? 'bnb').trim();
+      if (o.currency && o.token && o.currency.toLowerCase() !== o.token.toLowerCase()) throw new Error('Use either --currency or --token, not both.');
+      const usd = currency.toLowerCase() === 'usd';
+      let token: TokenInfo;
+      let coins: TokenInfo[] = [];
+      if (usd) {
+        token = USD_PRICE;
+        coins = await getUsdStablecoins(ctx.client, ctx.t.booking);
+        if (!coins.length) throw new Error(`ZyloBooking ${ctx.t.booking} accepts no USD stablecoins: US-dollar events are not possible on this deployment. Nothing was prepared.`);
+      } else if (currency.toLowerCase() === 'bnb') {
+        token = BNB_TOKEN;
+      } else if (isAddress(currency, { strict: false })) {
+        token = await resolveTokenInfo(ctx.client, ctx.t.booking, getAddress(currency));
+      } else {
+        throw new Error(`--currency must be usd, bnb or an ERC-20 address, got "${clean(currency, 42)}"`);
+      }
       let detailsURI: string;
       let detailsHash: `0x${string}` | undefined;
       if (o.detailsUri) {
@@ -119,8 +145,8 @@ writeOptions(
         name: o.name,
         detailsURI,
         ...(detailsHash ? { detailsHash } : {}),
-        paymentToken: token.native ? NATIVE_TOKEN : token.address,
-        price: parseUnits(o.price, token.decimals),
+        paymentToken: usd ? ANY_USD : token.native ? NATIVE_TOKEN : token.address,
+        price: usd ? parseUsd(o.price) : parseUnits(o.price, token.decimals),
         capacity: parseIntOption(o.capacity, '--capacity', 1, 0xffffffff),
         perWalletCap: parseIntOption(o.cap, '--cap', 1, 0xffff),
         returnFeeBps: parseIntOption(o.returnFeeBps, '--return-fee-bps', 0, 2000),
@@ -137,6 +163,7 @@ writeOptions(
         call: prepareCreateEvent(ctx.t, params, token),
         details: [
           `Organizer ${from} (${status.active ? 'approved' : 'NOT approved'})`,
+          ...(usd ? [`Priced in US dollars: guests pay with ${coinList(coins)}; ${formatAmount(params.price, USD_PRICE)} is ${formatAmount(params.price, USD_PRICE).slice(1)} units of the coin each guest picks`] : []),
           `Sales ${fmtTime(params.salesStart)} → ${fmtTime(params.salesEnd)} · returns until ${fmtTime(Math.min(params.returnDeadline, startsAt - 1))} · settles ${fmtTime(computeSettlesAt(params))} · starts ${fmtTime(startsAt)}`,
           `Policy: ${settlementPolicy({ ...params, returnFeeBps: params.returnFeeBps ?? 0, token }, fmtTime).text}`,
           `Details ${clean(detailsURI, 160)}`,
@@ -146,9 +173,15 @@ writeOptions(
           `Proceeds stay in escrow until settlement (${fmtTime(computeSettlesAt(params))}: returns closed and at most 24 h before the start); a cancellation before then refunds every active ticket in full.`,
           'The name and details are public on-chain. Do not include personal data.',
           ...(params.perWalletCap > params.capacity ? [`The per-wallet cap (${params.perWalletCap}) exceeds capacity (${params.capacity}): one wallet could book the whole event.`] : []),
+          ...(usd
+            ? [
+                `Proceeds arrive in each coin guests paid with (${coinList(coins, 'and/or')}); withdraw them all at once or one coin at a time (organizer withdraw --token).`,
+                'No swaps and no price oracle: every accepted coin counts as $1 per unit.',
+              ]
+            : []),
         ],
-        token,
-        extra: { params },
+        token: [token, ...coins],
+        extra: { params, ...(usd ? { acceptedCoins: coins } : {}) },
         after: (rc) => {
           const created = rc.events.find((e) => e.eventName === 'EventCreated');
           return created ? [`Event id ${created.args.eventId}. Next: zylo organizer grant-scanner ${created.args.eventId} <scanner wallet>`] : [];
@@ -227,27 +260,41 @@ writeOptions(
 });
 
 writeOptions(
-  organizer.command('withdraw <eventId>').description('Withdraw settled proceeds (nothing before settlesAt: max(returns close + 1 s, start - 24 h))'),
+  organizer
+    .command('withdraw <eventId>')
+    .description('Withdraw settled proceeds in every coin, or one coin with --token (nothing before settlesAt: max(returns close + 1 s, start - 24 h))')
+    .option('--token <coin>', 'withdraw only this coin (symbol or address), so a paused or blocking coin cannot hold up the others'),
   'organizer wallet (default: the signed-in Agentic Wallet)',
-).action(async (id: string, o: { from?: string; prepareOnly?: boolean; json?: boolean }) => {
+).action(async (id: string, o: { token?: string; from?: string; prepareOnly?: boolean; json?: boolean }) => {
   const ctx = bookingContext();
   await runWrite(ctx, o, async () => {
     const e = await getEvent(ctx.client, ctx.t.booking, parseId(id, 'eventId'));
-    const amount = await getWithdrawable(ctx.client, ctx.t.booking, e.eventId);
+    const [amount, perCoin] = await Promise.all([
+      getWithdrawable(ctx.client, ctx.t.booking, e.eventId),
+      // deployments from before stablecoin payments have no per-coin views
+      getWithdrawableByToken(ctx.client, ctx.t.booking, e.eventId).catch((): WithdrawableByToken[] | null => null),
+    ]);
+    if (o.token && !perCoin) throw new Error('This deployment has no per-coin withdrawals (withdrawProceedsIn); withdraw without --token.');
+    const coin = o.token && perCoin ? pickPaymentToken(perCoin.map((c) => c.token), o.token) : undefined;
     if (e.now < e.settlesAt && !o.prepareOnly) {
       throw new Error(
         `Event #${e.eventId} settles at ${fmtTime(e.settlesAt)} (${fmtRelative(e.settlesAt, e.now)}); nothing can be withdrawn before then — nothing sent.\n` +
           `  ${settlementPolicy(e, fmtTime).text}`,
       );
     }
+    const coinLines = (perCoin ?? [])
+      .filter((c) => perCoin?.length !== 1 || e.anyUsd)
+      .map((c) => `  ${c.token.symbol}: withdrawable ${formatAmount(c.amount, c.token)} of ${formatAmount(c.escrow, c.token)} escrowed (${c.active} active ticket(s))${coin && coin.address === c.token.address ? '  ← this withdrawal' : ''}`);
     return {
-      call: prepareWithdraw(ctx.t, e.eventId),
+      call: prepareWithdraw(ctx.t, e.eventId, coin),
       details: [
-        `Event #${e.eventId} "${clean(e.name, 96)}": withdrawable now ${formatAmount(amount, e.token)} of ${formatAmount(e.escrow, e.token)} escrowed`,
+        `Event #${e.eventId} "${clean(e.name, 96)}": withdrawable now ${formatAmount(amount, e.token)} of ${formatAmount(e.escrow, e.token)} escrowed${coin ? `; this withdraws ${coin.symbol} only` : perCoin && perCoin.length > 1 ? ', in every coin it took' : ''}`,
+        ...coinLines,
         `Settlement ${fmtTime(e.settlesAt)} (${e.now >= e.settlesAt ? 'reached' : fmtRelative(e.settlesAt, e.now)})`,
       ],
       risks: ['After any withdrawal the event can no longer be canceled.', `Policy: ${settlementPolicy(e, fmtTime).text}`],
-      token: e.token,
+      token: [...(perCoin ?? []).map((c) => c.token), e.token],
+      extra: { perCoin },
     };
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { getAddress, isAddress, type Address } from 'viem';
+import { getAddress, isAddress, type Address, type TransactionReceipt } from 'viem';
 import { ActionPanel } from '../components/ActionPanel.tsx';
 import { Icon, type IconName } from '../components/Icon.tsx';
 import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
@@ -9,6 +9,7 @@ import { usePrepare } from '../components/usePrepare.ts';
 import { zyloNetworkFlag } from '../lib/calls.ts';
 import { channelName } from '../lib/config.ts';
 import {
+  coinSymbol,
   phaseOf,
   policyText,
   PHASE_LABEL,
@@ -18,8 +19,10 @@ import {
   readIsScanner,
   readLedger,
   readOverview,
+  readPayoutsByCoin,
   readRooms,
   requireTarget,
+  type CoinProceeds,
   type DoorStaff,
   type LedgerRow,
   type RoomStatus,
@@ -27,9 +30,23 @@ import {
   type ZyloEvent,
 } from '../lib/data.ts';
 import { explainError } from '../lib/errors.ts';
-import { addressEq, dateParts, formatBnb, formatDateTime, formatDuration, percentBps, plural } from '../lib/format.ts';
-import { useDocumentTitle, useLive, useNow } from '../lib/hooks.tsx';
-import { prepareCancel, prepareGrantScanner, preparePause, prepareRevokeScanner, prepareWithdraw, type PreparedCall } from '../lib/sdk.ts';
+import { addressEq, dateParts, formatCoinAmount, formatDateTime, formatDuration, formatMoney, percentBps, plural } from '../lib/format.ts';
+import { useDocumentTitle, useLive, useNow, useUsdStablecoins } from '../lib/hooks.tsx';
+import {
+  BNB_TOKEN,
+  coinList,
+  decodeZyloEvents,
+  formatPrice,
+  formatUsd,
+  knownStablecoinInfo,
+  prepareCancel,
+  prepareGrantScanner,
+  preparePause,
+  prepareRevokeScanner,
+  prepareWithdraw,
+  type PreparedCall,
+  type TokenInfo,
+} from '../lib/sdk.ts';
 import { useSession } from '../lib/session.tsx';
 import { tintOf } from '../lib/themes.ts';
 
@@ -57,15 +74,22 @@ export default function ManageEvent() {
         ) : ov.error && !ov.data ? (
           <Note tone="bad">{explainError(ov.error).errorName === 'UnknownEvent' ? `There is no event #${id}.` : `Could not read event #${id}: ${explainError(ov.error).message}`}</Note>
         ) : (
-          <Manage event={ov.data!.event} withdrawable={ov.data!.withdrawable} channels={ov.data!.channels} />
+          <Manage event={ov.data!.event} withdrawable={ov.data!.withdrawable} coins={ov.data!.coins} channels={ov.data!.channels} />
         )}
       </RequireSession>
     </ConsoleShell>
   );
 }
 
-function Manage({ event: e, withdrawable, channels }: { event: ZyloEvent; withdrawable: bigint; channels: { label: string; bookings: number }[] }) {
+/** "USDT, USDC or FDUSD" for a US-dollar event once its coins are known, else ''. */
+function acceptedCoins(e: ZyloEvent, accepted: TokenInfo[] | undefined): string {
+  return e.anyUsd && accepted && accepted.length > 0 ? coinList(accepted) : '';
+}
+
+function Manage({ event: e, withdrawable, coins, channels }: { event: ZyloEvent; withdrawable: bigint; coins: CoinProceeds[] | null; channels: { label: string; bookings: number }[] }) {
   const { session } = useSession();
+  const accepted = useUsdStablecoins();
+  const paidIn = acceptedCoins(e, accepted);
   const now = useNow();
   const [params, setParams] = useSearchParams();
   const raw = params.get('tab') as TabId | null;
@@ -98,7 +122,8 @@ function Manage({ event: e, withdrawable, channels }: { event: ZyloEvent; withdr
               </span>
             )}
             <span className="inline-flex items-center gap-1.5">
-              <Icon name="coins" size={14} /> {e.price === 0n ? 'Free' : formatBnb(e.price)}
+              <Icon name="coins" size={14} /> {formatPrice(e)}
+              {paidIn && <span className="text-[var(--t-faint)]">in {paidIn}</span>}
             </span>
           </p>
         </div>
@@ -128,7 +153,7 @@ function Manage({ event: e, withdrawable, channels }: { event: ZyloEvent; withdr
         />
         {tab === 'overview' && (
           <TabPanel id="overview" scope="manage-">
-            <Overview event={e} withdrawable={withdrawable} channels={channels} canAct={mine} />
+            <Overview event={e} withdrawable={withdrawable} coins={coins} channels={channels} canAct={mine} />
           </TabPanel>
         )}
         {tab === 'guests' && (
@@ -138,7 +163,7 @@ function Manage({ event: e, withdrawable, channels }: { event: ZyloEvent; withdr
         )}
         {tab === 'rooms' && (
           <TabPanel id="rooms" scope="manage-">
-            <Rooms event={e} />
+            <Rooms event={e} accepted={accepted} />
           </TabPanel>
         )}
         {tab === 'staff' && (
@@ -153,9 +178,23 @@ function Manage({ event: e, withdrawable, channels }: { event: ZyloEvent; withdr
 
 // ------------------------------------------------------------------ overview
 
-function Overview({ event: e, withdrawable, channels, canAct }: { event: ZyloEvent; withdrawable: bigint; channels: { label: string; bookings: number }[]; canAct: boolean }) {
+function Overview({
+  event: e,
+  withdrawable,
+  coins,
+  channels,
+  canAct,
+}: {
+  event: ZyloEvent;
+  withdrawable: bigint;
+  coins: CoinProceeds[] | null;
+  channels: { label: string; bookings: number }[];
+  canAct: boolean;
+}) {
   const now = useNow();
   const pct = Math.round((e.held / Math.max(1, e.capacity)) * 100);
+  // A US-dollar event holds several coins: show each one, with totals in dollars.
+  const perCoin = coins !== null && e.anyUsd;
   return (
     <div className="space-y-8">
       <section aria-label="Numbers" className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -165,11 +204,13 @@ function Overview({ event: e, withdrawable, channels, canAct }: { event: ZyloEve
         <Stat label="Checked in" icon="door" value={<LiveNumber value={e.redeemed} />} hint={`${e.active} still to arrive`} />
         <Stat label="Returns" icon="undo" value={<LiveNumber value={e.returned} />} hint={e.returnFeeBps > 0 ? `${percentBps(e.returnFeeBps)} fee kept` : 'Full refunds'} />
         <Stat label="Waitlist" icon="hourglass" value={<LiveNumber value={e.waitlistLength} />} hint={e.reservedOffers > 0 ? `${plural(e.reservedOffers, 'offer')} out` : 'No offers out'} />
-        <Stat label="In escrow" icon="lock" value={formatBnb(e.escrow)} hint={e.withdrawn > 0n ? `${formatBnb(e.withdrawn)} withdrawn` : 'Nothing withdrawn'} />
-        <Stat label="Withdrawable" icon="coins" value={formatBnb(withdrawable)} hint={e.canceled ? 'After refunds owed' : now >= e.settlesAt ? 'Unlocked' : `Unlocks in ${humanLeft(e.settlesAt - now)}`} />
+        <Stat label="In escrow" icon="lock" value={formatMoney(e.escrow, e.token)} hint={e.withdrawn > 0n ? `${formatMoney(e.withdrawn, e.token)} withdrawn` : 'Nothing withdrawn'} />
+        <Stat label="Withdrawable" icon="coins" value={formatMoney(withdrawable, e.token)} hint={e.canceled ? 'After refunds owed' : now >= e.settlesAt ? 'Unlocked' : `Unlocks in ${humanLeft(e.settlesAt - now)}`} />
       </section>
 
       <Settlement event={e} withdrawable={withdrawable} />
+
+      {perCoin && coins && <MoneyByCoin event={e} coins={coins} />}
 
       <section aria-labelledby="ch-h">
         <h2 id="ch-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
@@ -178,7 +219,7 @@ function Overview({ event: e, withdrawable, channels, canAct }: { event: ZyloEve
         <ChannelBars channels={channels} total={e.totalBooked} />
       </section>
 
-      <Actions event={e} withdrawable={withdrawable} canAct={canAct} />
+      <Actions event={e} withdrawable={withdrawable} coins={coins} canAct={canAct} />
 
       <section aria-labelledby="pol-h">
         <h2 id="pol-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
@@ -234,7 +275,7 @@ function Settlement({ event: e, withdrawable }: { event: ZyloEvent; withdrawable
               'Canceled: guests are refunded first'
             ) : unlocked ? (
               withdrawable > 0n ? (
-                `${formatBnb(withdrawable)} ready to withdraw`
+                `${formatMoney(withdrawable, e.token)} ready to withdraw`
               ) : (
                 'Unlocked'
               )
@@ -246,7 +287,7 @@ function Settlement({ event: e, withdrawable }: { event: ZyloEvent; withdrawable
           </p>
           <p className="mt-1 text-sm text-[var(--t-muted)]">
             {e.canceled
-              ? 'Every active ticket can claim a full refund. Whatever is left over after that becomes withdrawable.'
+              ? `Every active ticket can claim a full refund${e.anyUsd ? ', in the coin it was paid with' : ''}. Whatever is left over after that becomes withdrawable.`
               : e.withdrawn > 0n
                 ? 'You have withdrawn proceeds, so this event can no longer be canceled. Tickets booked from now on have no cancellation refund.'
                 : unlocked
@@ -269,6 +310,84 @@ function Settlement({ event: e, withdrawable }: { event: ZyloEvent; withdrawable
           );
         })}
       </ol>
+    </section>
+  );
+}
+
+function MoneyByCoin({ event: e, coins }: { event: ZyloEvent; coins: CoinProceeds[] }) {
+  const showPaidOut = e.withdrawn > 0n;
+  const payouts = useLive(() => readPayoutsByCoin(e.eventId, e.withdrawn), [e.eventId, e.withdrawn], showPaidOut);
+  const paidOut = (c: CoinProceeds): bigint | null => (payouts.data ? (payouts.data.get(c.token.address.toLowerCase()) ?? 0n) : null);
+  const sum = (pick: (c: CoinProceeds) => bigint) => coins.reduce((s, c) => s + pick(c), 0n);
+  const totalPaidOut = payouts.data ? sum((c) => paidOut(c) ?? 0n) : null;
+  const cell = 'px-4 py-2.5 text-right tnum';
+  const amount = (v: bigint | null, t: TokenInfo) => (v === null ? '—' : formatCoinAmount(v, t));
+  const quiet = (v: bigint | number | null) => (v === null || v === 0n || v === 0 ? 'text-[var(--t-faint)]' : '');
+  return (
+    <section aria-labelledby="coin-h">
+      <h2 id="coin-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
+        Money by coin
+      </h2>
+      <div className="card overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead className="text-xs text-[var(--t-muted)]">
+            <tr className="border-b border-[var(--t-rule)]">
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Coin
+              </th>
+              <th scope="col" className="hidden px-4 py-2.5 text-right font-medium sm:table-cell">
+                Active tickets
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                In escrow
+              </th>
+              {showPaidOut && (
+                <th scope="col" className="hidden px-4 py-2.5 text-right font-medium sm:table-cell">
+                  Paid out
+                </th>
+              )}
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Withdrawable
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {coins.map((c) => (
+              <tr key={c.token.address} className="border-b border-[var(--t-rule)]">
+                <th scope="row" className="px-4 py-2.5 font-medium">
+                  {c.token.symbol}
+                  <span className="ml-2 hidden text-xs font-normal text-[var(--t-faint)] sm:inline">
+                    <AddressText address={c.token.address} />
+                  </span>
+                </th>
+                <td className={`hidden ${cell} sm:table-cell ${quiet(c.active)}`}>{c.active}</td>
+                <td className={`${cell} ${quiet(c.escrow)}`}>{amount(c.escrow, c.token)}</td>
+                {showPaidOut && <td className={`hidden ${cell} sm:table-cell ${quiet(paidOut(c))}`}>{amount(paidOut(c), c.token)}</td>}
+                <td className={`${cell} ${quiet(c.amount)}`}>{amount(c.amount, c.token)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="font-semibold">
+              <th scope="row" className="px-4 py-2.5">
+                Total
+              </th>
+              <td className={`hidden ${cell} sm:table-cell`}>{coins.reduce((n, c) => n + c.active, 0)}</td>
+              <td className={cell}>{formatUsd(sum((c) => c.escrow))}</td>
+              {showPaidOut && <td className={`hidden ${cell} sm:table-cell`}>{totalPaidOut === null ? '—' : formatUsd(totalPaidOut)}</td>}
+              <td className={cell}>{formatUsd(sum((c) => c.amount))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p className="mt-2 text-xs text-[var(--t-faint)]">
+        Priced in US dollars: each guest picks which coin pays. Returns and refunds go back in the coin a ticket was paid with, and you are paid out in every coin.
+      </p>
+      {showPaidOut && payouts.data === null && (
+        <Note tone="info" className="mt-3">
+          This RPC would not return payout logs, so amounts paid out per coin are not shown.
+        </Note>
+      )}
     </section>
   );
 }
@@ -300,21 +419,58 @@ function ChannelBars({ channels, total }: { channels: { label: string; bookings:
 
 type ActionId = 'pause' | 'resume' | 'withdraw' | 'cancel';
 
-function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdrawable: bigint; canAct: boolean }) {
+function Actions({ event: e, withdrawable, coins, canAct }: { event: ZyloEvent; withdrawable: bigint; coins: CoinProceeds[] | null; canAct: boolean }) {
   const { session } = useSession();
   const organizer = session!.wallet;
   const now = useNow();
   const prep = usePrepare();
   const [action, setAction] = useState<ActionId | null>(null);
+  /** withdraw only this coin (withdrawProceedsIn); null = every coin */
+  const [only, setOnly] = useState<TokenInfo | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const { prepare, reset } = prep;
 
-  const start = (a: ActionId) => {
+  // Coins with something to withdraw now. With more than one, each can also be withdrawn alone.
+  const ready = (coins ?? []).filter((c) => c.amount > 0n);
+  const split = ready.length > 1;
+  const readyText =
+    e.anyUsd && ready.length === 1
+      ? formatMoney(ready[0]!.amount, ready[0]!.token)
+      : split
+        ? `${formatMoney(withdrawable, e.token)} (${coinList(ready.map((c) => ({ symbol: formatMoney(c.amount, c.token) })), 'and')})`
+        : formatMoney(withdrawable, e.token);
+
+  const start = (a: ActionId, coin: TokenInfo | null = null) => {
     setAction(a);
+    setOnly(coin);
     const t = requireTarget();
     const build: () => PreparedCall =
-      a === 'pause' ? () => preparePause(t, e.eventId, true) : a === 'resume' ? () => preparePause(t, e.eventId, false) : a === 'withdraw' ? () => prepareWithdraw(t, e.eventId) : () => prepareCancel(t, e.eventId);
+      a === 'pause'
+        ? () => preparePause(t, e.eventId, true)
+        : a === 'resume'
+          ? () => preparePause(t, e.eventId, false)
+          : a === 'withdraw'
+            ? () => prepareWithdraw(t, e.eventId, coin ?? undefined)
+            : () => prepareCancel(t, e.eventId);
     void prepare(build, organizer);
+  };
+
+  /** The CLI's --token value: the symbol when it names one coin of this event, else the address. */
+  const coinArg = (c: TokenInfo) =>
+    /^[A-Za-z0-9]{1,16}$/.test(c.symbol) && (coins ?? []).filter((x) => x.token.symbol.toLowerCase() === c.symbol.toLowerCase()).length === 1 ? c.symbol : c.address;
+  const tokenOf = (addr: Address | undefined): TokenInfo => {
+    if (!addr) return e.token;
+    return (coins ?? []).find((c) => addressEq(c.token.address, addr))?.token ?? knownStablecoinInfo(addr) ?? (/^0x0{40}$/i.test(addr) ? BNB_TOKEN : e.token);
+  };
+  /** "Paid out $5 USDT and $7 USDC." from the withdraw receipt (ProceedsWithdrawn logs). */
+  const paidOutText = (receipt: TransactionReceipt): string | null => {
+    const outs = decodeZyloEvents(receipt)
+      .filter((ev) => ev.eventName === 'ProceedsWithdrawn')
+      .map((ev) => {
+        const a = ev.args as { amount?: bigint; paymentToken?: Address };
+        return { symbol: formatMoney(a.amount ?? 0n, tokenOf(a.paymentToken)) };
+      });
+    return outs.length > 0 ? `Paid out ${coinList(outs, 'and')}.` : null;
   };
   // A finished action clears itself once the chain reflects it.
   useEffect(() => {
@@ -327,13 +483,15 @@ function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdra
   const cli: Record<ActionId, string> = {
     pause: `zylo organizer pause ${e.eventId} --from ${organizer}${zyloNetworkFlag()}`,
     resume: `zylo organizer pause ${e.eventId} --resume --from ${organizer}${zyloNetworkFlag()}`,
-    withdraw: `zylo organizer withdraw ${e.eventId} --from ${organizer}${zyloNetworkFlag()}`,
+    withdraw: `zylo organizer withdraw ${e.eventId}${only ? ` --token ${coinArg(only)}` : ''} --from ${organizer}${zyloNetworkFlag()}`,
     cancel: `zylo organizer cancel ${e.eventId} --from ${organizer}${zyloNetworkFlag()}`,
   };
   const prompt: Record<ActionId, string> = {
     pause: `Use the Zylo skill to pause new bookings for Zylo event #${e.eventId} from my organizer wallet ${organizer}. Show me the preview and wait for my yes.`,
     resume: `Use the Zylo skill to resume bookings for Zylo event #${e.eventId} from my organizer wallet ${organizer}. Show me the preview and wait for my yes.`,
-    withdraw: `Use the Zylo skill to withdraw the settled proceeds of Zylo event #${e.eventId} to my organizer wallet ${organizer}. Show me the preview and wait for my yes.`,
+    withdraw: only
+      ? `Use the Zylo skill to withdraw only the ${only.symbol} proceeds of Zylo event #${e.eventId} to my organizer wallet ${organizer}. Show me the preview and wait for my yes.`
+      : `Use the Zylo skill to withdraw the settled proceeds of Zylo event #${e.eventId}${e.anyUsd ? ' in every coin' : ''} to my organizer wallet ${organizer}. Show me the preview and wait for my yes.`,
     cancel: `Use the Zylo skill to cancel Zylo event #${e.eventId} from my organizer wallet ${organizer}. Every active ticket becomes fully refundable. Show me the preview and wait for my yes.`,
   };
   const ended = e.canceled || e.withdrawn > 0n;
@@ -354,22 +512,39 @@ function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdra
         />
         <ActionRow
           icon="coins"
-          label="Withdraw proceeds"
+          label={split ? 'Withdraw all' : 'Withdraw proceeds'}
           detail={
             withdrawable > 0n
               ? e.canceled
-                ? `${formatBnb(withdrawable)} is left after the refunds owed.`
-                : `${formatBnb(withdrawable)} is ready. Withdrawing ends the option to cancel: tickets booked afterwards have no cancellation refund.`
+                ? `${readyText} is left after the refunds owed.`
+                : e.withdrawn > 0n
+                  ? `${readyText} is ready.`
+                  : `${readyText} is ready. Withdrawing ends the option to cancel: tickets booked afterwards have no cancellation refund.`
               : e.canceled
                 ? 'Nothing left after the refunds owed.'
-                : now >= e.settlesAt
-                  ? 'Nothing to withdraw right now.'
-                  : `Unlocks ${formatDateTime(e.settlesAt)}. Withdrawing then ends the option to cancel.`
+                : e.withdrawn > 0n
+                  ? `Nothing to withdraw right now. ${formatMoney(e.withdrawn, e.token)} paid out so far.`
+                  : now >= e.settlesAt
+                    ? 'Nothing to withdraw right now.'
+                    : `Unlocks ${formatDateTime(e.settlesAt)}. Withdrawing then ends the option to cancel.`
           }
           disabled={!canAct || withdrawable === 0n}
-          active={action === 'withdraw'}
+          active={action === 'withdraw' && only === null}
           onClick={() => start('withdraw')}
         />
+        {split &&
+          ready.map((c) => (
+            <ActionRow
+              key={c.token.address}
+              sub
+              icon="coins"
+              label={`Withdraw ${c.token.symbol} only`}
+              detail={`${formatMoney(c.amount, c.token)} ready. Takes out just this coin, so a problem with another coin can't hold it up.`}
+              disabled={!canAct}
+              active={action === 'withdraw' && addressEq(only?.address, c.token.address)}
+              onClick={() => start('withdraw', c.token)}
+            />
+          ))}
         <ActionRow
           icon="x"
           label="Cancel event"
@@ -395,7 +570,7 @@ function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdra
           This cannot be undone. Sales stop for good
           {e.active === 0
             ? '. No tickets are active, so no refunds are owed.'
-            : `, and ${e.active === 1 ? 'the 1 active ticket' : `all ${e.active} active tickets`} can claim a full refund (${formatBnb(e.price * BigInt(e.active))} in total).`}
+            : `, and ${e.active === 1 ? 'the 1 active ticket' : `all ${e.active} active tickets`} can claim a full refund (${formatMoney(e.price * BigInt(e.active), e.token)} in total${e.anyUsd ? ', each in the coin it was paid with' : ''}).`}
         </p>
         <p className="mt-2">Nothing is sent yet: next you confirm it in your own wallet.</p>
       </ConfirmDialog>
@@ -410,8 +585,9 @@ function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdra
               assistantPrompt={prompt[action]}
               cliCommand={cli[action]}
               watchingText="Watching the chain: the numbers above update as soon as it lands."
+              describeReceipt={action === 'withdraw' ? paidOutText : undefined}
               footer={
-                <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={() => (setAction(null), reset())}>
+                <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={() => (setAction(null), setOnly(null), reset())}>
                   Close
                 </button>
               }
@@ -423,12 +599,33 @@ function Actions({ event: e, withdrawable, canAct }: { event: ZyloEvent; withdra
   );
 }
 
-function ActionRow({ icon, label, detail, disabled, active, onClick, danger = false }: { icon: IconName; label: string; detail: string; disabled: boolean; active: boolean; onClick(): void; danger?: boolean }) {
+function ActionRow({
+  icon,
+  label,
+  detail,
+  disabled,
+  active,
+  onClick,
+  danger = false,
+  sub = false,
+}: {
+  icon: IconName;
+  label: string;
+  detail: string;
+  disabled: boolean;
+  active: boolean;
+  onClick(): void;
+  danger?: boolean;
+  /** an indented option under the row above (no icon) */
+  sub?: boolean;
+}) {
   return (
-    <button type="button" className={`row disabled:cursor-not-allowed disabled:opacity-55 ${active ? 'bg-[var(--t-surface-2)]' : ''}`} onClick={onClick} disabled={disabled} aria-pressed={active}>
-      <span className={`row-icon ${danger ? 'text-[var(--t-bad)]' : ''}`}>
-        <Icon name={icon} size={17} />
-      </span>
+    <button type="button" className={`row disabled:cursor-not-allowed disabled:opacity-55 ${sub ? 'pl-[3.05rem]' : ''} ${active ? 'bg-[var(--t-surface-2)]' : ''}`} onClick={onClick} disabled={disabled} aria-pressed={active}>
+      {!sub && (
+        <span className={`row-icon ${danger ? 'text-[var(--t-bad)]' : ''}`}>
+          <Icon name={icon} size={17} />
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         <span className={`block text-[0.95rem] ${danger ? 'text-[var(--t-bad)]' : ''}`}>{label}</span>
         <span className="block text-xs text-[var(--t-muted)]">{detail}</span>
@@ -472,9 +669,16 @@ function Guests({ event: e }: { event: ZyloEvent }) {
   const checkedIn = rows.filter((r) => r.status === 'Redeemed');
   const noMethods = checkedIn.length > 0 && checkedIn.every((r) => r.checkIn === null);
 
+  // US-dollar events: each ticket names the coin it was paid with (and refunded in).
+  const showCoin = e.anyUsd;
+
   const download = () => {
-    const header = 'ticket,wallet,status,check_in_method,channel,room,via_waitlist';
-    const lines = rows.map((r) => [r.ticketId, r.wallet, r.status, r.checkIn ? REDEEM_METHOD_LABEL[r.checkIn.method] : '', r.channel ?? '', r.roomId ?? '', r.viaWaitlist].map(csvField).join(','));
+    const header = 'ticket,wallet,status,check_in_method,channel,room,via_waitlist,paid_with';
+    const lines = rows.map((r) =>
+      [r.ticketId, r.wallet, r.status, r.checkIn ? REDEEM_METHOD_LABEL[r.checkIn.method] : '', r.channel ?? '', r.roomId ?? '', r.viaWaitlist, e.price === 0n ? '' : r.paidToken.symbol]
+        .map(csvField)
+        .join(','),
+    );
     const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -535,22 +739,30 @@ function Guests({ event: e }: { event: ZyloEvent }) {
               <th scope="col" className="hidden px-4 py-2.5 font-medium sm:table-cell">
                 Room
               </th>
+              {showCoin && (
+                <th scope="col" className="px-4 py-2.5 font-medium">
+                  Paid in
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
             {shown.map((r) => (
-              <GuestRow key={r.ticketId.toString()} row={r} />
+              <GuestRow key={r.ticketId.toString()} row={r} showCoin={showCoin} />
             ))}
           </tbody>
         </table>
         {shown.length === 0 && <p className="px-4 py-6 text-center text-sm text-[var(--t-muted)]">No tickets match.</p>}
       </div>
-      <p className="text-xs text-[var(--t-faint)]">Read in one call from eventTickets. Tickets cannot be transferred, so the wallet that booked is the holder while a ticket is active.</p>
+      <p className="text-xs text-[var(--t-faint)]">
+        Read in one call from eventTickets. Tickets cannot be transferred, so the wallet that booked is the holder while a ticket is active.
+        {showCoin && ' Returns and refunds go back in the coin a ticket was paid with.'}
+      </p>
     </div>
   );
 }
 
-function GuestRow({ row: r }: { row: LedgerRow }) {
+function GuestRow({ row: r, showCoin }: { row: LedgerRow; showCoin: boolean }) {
   return (
     <tr className="border-b border-[var(--t-rule)] last:border-0">
       <td className="tnum px-4 py-2.5 font-mono">#{r.ticketId.toString()}</td>
@@ -570,6 +782,7 @@ function GuestRow({ row: r }: { row: LedgerRow }) {
         {r.viaWaitlist && <span className="ml-1.5 text-xs">(waitlist)</span>}
       </td>
       <td className="hidden px-4 py-2.5 text-[var(--t-muted)] sm:table-cell">{r.roomId !== null ? `#${r.roomId}` : '—'}</td>
+      {showCoin && <td className="px-4 py-2.5 text-[var(--t-muted)]">{r.paidToken.symbol}</td>}
     </tr>
   );
 }
@@ -579,7 +792,7 @@ function GuestRow({ row: r }: { row: LedgerRow }) {
 const ROOM_TONE: Record<RoomStatus, string> = { None: '', Open: 'chip-ok', Filled: 'chip-tint', Dissolved: '' };
 const MEMBER_TONE: Record<string, string> = { Joined: 'chip-ok', Invited: '', Refunded: 'chip-warn', None: '' };
 
-function Rooms({ event: e }: { event: ZyloEvent }) {
+function Rooms({ event: e, accepted }: { event: ZyloEvent; accepted: TokenInfo[] | undefined }) {
   const rooms = useLive(() => readRooms(e.eventId), [e.eventId]);
   const [filter, setFilter] = useState<'all' | RoomStatus>('all');
   if (rooms.loading) return <Skeleton className="h-48" />;
@@ -620,7 +833,7 @@ function Rooms({ event: e }: { event: ZyloEvent }) {
       <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {shown.map((r) => (
           <li key={r.roomId.toString()}>
-            <RoomCard room={r} />
+            <RoomCard room={r} token={e.token} accepted={accepted} />
           </li>
         ))}
       </ul>
@@ -628,7 +841,7 @@ function Rooms({ event: e }: { event: ZyloEvent }) {
   );
 }
 
-function RoomCard({ room: r }: { room: RoomView }) {
+function RoomCard({ room: r, token, accepted }: { room: RoomView; token: TokenInfo; accepted: TokenInfo[] | undefined }) {
   const now = useNow();
   const expired = r.status === 'Open' && now > r.expiresAt;
   const first = r.firstTicketId;
@@ -639,7 +852,7 @@ function RoomCard({ room: r }: { room: RoomView }) {
         <span className={`chip ${expired ? 'chip-warn' : ROOM_TONE[r.status]}`}>{expired ? 'Expired' : r.status}</span>
       </div>
       <p className="mt-1 text-sm text-[var(--t-muted)]">
-        Host <AddressText address={r.host} /> · {r.pricePerSeat === 0n ? 'free' : `${formatBnb(r.pricePerSeat)} a seat`} · via {channelName(r.channelLabel)}
+        Host <AddressText address={r.host} /> · {r.pricePerSeat === 0n ? 'free' : `${formatMoney(r.pricePerSeat, token)} a seat`} · via {channelName(r.channelLabel)}
       </p>
       <div className="mt-3 flex items-center gap-3 text-sm">
         <span className="meter flex-1">
@@ -661,7 +874,7 @@ function RoomCard({ room: r }: { room: RoomView }) {
         ) : r.status === 'Filled' && first !== null ? (
           `Tickets #${first}–#${first + BigInt(r.size) - 1n} issued`
         ) : (
-          'Seats went back to the waitlist first, then to sale; members claim their deposits'
+          `Seats went back to the waitlist first, then to sale; members claim their deposits${r.anyUsd ? ' in the coin they paid with' : ''}`
         )}
       </p>
       <ul className="mt-3 space-y-1.5">
@@ -670,7 +883,8 @@ function RoomCard({ room: r }: { room: RoomView }) {
             <Avatar address={m.address} size={18} />
             <AddressText address={m.address} />
             {m.isHost && <span className="text-xs text-[var(--t-faint)]">host</span>}
-            <span className={`chip ml-auto ${MEMBER_TONE[m.state] ?? ''}`}>{m.state}</span>
+            {r.anyUsd && !/^0x0{40}$/i.test(m.token) && <span className="ml-auto text-xs text-[var(--t-muted)]">{coinSymbol(m.token, accepted)}</span>}
+            <span className={`chip ${r.anyUsd && !/^0x0{40}$/i.test(m.token) ? '' : 'ml-auto'} ${MEMBER_TONE[m.state] ?? ''}`}>{m.state}</span>
           </li>
         ))}
       </ul>

@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { POLL_MS, publicClient } from './chain.ts';
 import { deployment } from './config.ts';
+import { readUsdStablecoins, type TokenInfo } from './data.ts';
 
 // ------------------------------------------------------------------ chain tick
 
@@ -110,6 +111,16 @@ export function useLive<T>(fn: () => Promise<T>, deps: DependencyList, enabled =
     loading: enabled && (!current || (state.data === undefined && !state.error)),
     refresh: () => setManual((m) => m + 1),
   };
+}
+
+/**
+ * The USD stablecoins guests can pay US-dollar events with (USDT, USDC, …; the mock coins on
+ * local and testnet). undefined while loading; [] when this deployment accepts none.
+ */
+export function useUsdStablecoins(): TokenInfo[] | undefined {
+  const live = useLive(readUsdStablecoins, [], Boolean(deployment));
+  if (!deployment) return [];
+  return live.data ?? (live.error ? [] : undefined);
 }
 
 // ------------------------------------------------------------------ clock

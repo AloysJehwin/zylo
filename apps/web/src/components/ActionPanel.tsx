@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
-import type { Address, Hash } from 'viem';
+import type { Address, Hash, TransactionReceipt } from 'viem';
 import { bawPreviewCommand, callName, castSendCommand, type PreparedCall } from '../lib/calls.ts';
 import { publicClient } from '../lib/chain.ts';
 import { network } from '../lib/config.ts';
@@ -16,7 +16,7 @@ type SendState =
   | { kind: 'idle' }
   | { kind: 'wallet' }
   | { kind: 'pending'; hash: Hash }
-  | { kind: 'confirmed'; hash: Hash }
+  | { kind: 'confirmed'; hash: Hash; detail: string | null }
   | { kind: 'error'; message: string; hash?: Hash };
 
 /**
@@ -31,6 +31,7 @@ export function ActionPanel({
   cliCommand,
   watchingText,
   onConfirmed,
+  describeReceipt,
   footer,
 }: {
   call: PreparedCall;
@@ -39,6 +40,8 @@ export function ActionPanel({
   cliCommand?: string;
   watchingText?: string;
   onConfirmed?(hash: Hash): void;
+  /** one line about what the confirmed call did (e.g. "Paid out $5 USDT."), shown with the receipt */
+  describeReceipt?(receipt: TransactionReceipt): string | null;
   footer?: ReactNode;
 }) {
   const wallet = useWallet();
@@ -64,7 +67,13 @@ export function ActionPanel({
       setSend({ kind: 'pending', hash });
       const receipt = await publicClient.waitForTransactionReceipt({ hash, pollingInterval: 1_000 });
       if (receipt.status !== 'success') throw new Error('The transaction was mined but reverted.');
-      setSend({ kind: 'confirmed', hash });
+      let detail: string | null = null;
+      try {
+        detail = describeReceipt?.(receipt) ?? null;
+      } catch {
+        detail = null;
+      }
+      setSend({ kind: 'confirmed', hash, detail });
       bump();
       onConfirmed?.(hash);
     } catch (e) {
@@ -114,7 +123,7 @@ export function ActionPanel({
               <CopyBlock label={cliCommand ? 'Or preview the raw call with the Agentic Wallet' : 'Preview with the Agentic Wallet'} text={bawPreviewCommand(call, from)} />
               <ol className="list-decimal space-y-1.5 pl-5 text-sm text-[var(--t-muted)]">
                 <li>
-                  Check the preview: contract <span className="font-mono">{call.to.slice(0, 10)}…</span>, value {formatBnb(call.value)}, the simulation result and every risk line.
+                  Check the preview: contract <span className="font-mono">{call.to.slice(0, 10)}…</span>, value {call.value > 0n ? formatBnb(call.value) : '0'}, the simulation result and every risk line.
                 </li>
                 <li>
                   Only if it matches, run <code className="font-mono text-[var(--t-fg)]">baw contract-call execute --requestId &lt;id&gt; --json</code>.
@@ -162,6 +171,7 @@ export function ActionPanel({
                   {send.kind === 'confirmed' && (
                     <Note tone="ok">
                       Confirmed on chain: <TxLink hash={send.hash} />
+                      {send.detail && <span className="mt-1 block">{send.detail}</span>}
                     </Note>
                   )}
                   {send.kind === 'error' && (

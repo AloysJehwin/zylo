@@ -68,8 +68,11 @@ abstract contract TokenPayments is ReentrancyGuard {
     }
 
     /// @dev Moves already-held surplus into the reserve (e.g. organizer-funded refund pool).
+    ///      Product contracts may call this and `_payoutReserved` in short, bounded loops (one
+    ///      per room member or per accepted coin); any failure must abort the whole call.
     function _reserveFromSurplus(address token, uint256 amount) internal {
         uint256 available = surplus(token);
+        // forge-lint: disable-next-line(require-revert-in-loop)
         if (amount > available) revert InsufficientSurplus(token, amount, available);
         totalReserved[token] += amount;
     }
@@ -77,6 +80,7 @@ abstract contract TokenPayments is ReentrancyGuard {
     /// @dev Pays out funds that were owed (reserved). Decrements the reserve first.
     function _payoutReserved(address token, address to, uint256 amount) internal {
         uint256 reserved = totalReserved[token];
+        // forge-lint: disable-next-line(require-revert-in-loop)
         if (amount > reserved) revert InsufficientReserve(token, amount, reserved);
         totalReserved[token] = reserved - amount;
         _send(token, to, amount);
@@ -93,8 +97,9 @@ abstract contract TokenPayments is ReentrancyGuard {
         if (amount == 0) return;
         if (token == NATIVE) {
             // Destination is chosen by product logic (bound recipient, refund owner), never by input.
-            // forge-lint: disable-next-line(arbitrary-send-eth)
+            // forge-lint: disable-next-line(arbitrary-send-eth,calls-loop)
             (bool ok,) = to.call{value: amount}("");
+            // forge-lint: disable-next-line(require-revert-in-loop)
             if (!ok) revert NativeTransferFailed(to, amount);
         } else {
             IERC20(token).safeTransfer(to, amount);
@@ -102,6 +107,7 @@ abstract contract TokenPayments is ReentrancyGuard {
     }
 
     function _balanceOf(address token) private view returns (uint256) {
+        // forge-lint: disable-next-line(calls-loop)
         return token == NATIVE ? address(this).balance : IERC20(token).balanceOf(address(this));
     }
 }

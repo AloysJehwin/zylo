@@ -39,11 +39,12 @@ contract ZyloRoomsTest is ZyloRoomsBase {
         booking.roomRelease(id, _list(alice), 0);
         vm.deal(stranger, 1 ether);
         vm.expectRevert(abi.encodeWithSelector(ZyloBooking.NotRooms.selector, stranger));
-        booking.roomFill{value: PRICE}(id, _list(stranger), SITE_A);
+        booking.roomFill{value: PRICE}(id, _list(stranger), _list(NATIVE), SITE_A);
         vm.stopPrank();
 
         // A booking deployed with rooms disabled accepts no hooks at all.
-        ZyloBooking plain = new ZyloBooking(address(registry), address(ops), address(0), new address[](0));
+        ZyloBooking plain =
+            new ZyloBooking(address(registry), address(ops), address(0), new address[](0), new address[](0));
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ZyloBooking.NotRooms.selector, alice));
         plain.roomHold(1, alice, 2);
@@ -179,11 +180,16 @@ contract ZyloRoomsTest is ZyloRoomsBase {
         vm.expectRevert(abi.encodeWithSelector(AgentIdGated.NotAgentIdHolder.selector, mallory));
         rooms.openRoom{value: PRICE}(id, _list(bob), 0, ROOM_CHANNEL);
 
-        // Token-priced events have no rooms.
+        // A token-priced event's room takes its token, never BNB; a dollar-priced event's room
+        // needs a coin picked (openRoomWithToken). Both are covered in ZyloRoomsStablecoins.
         uint256 usdEvent = _createUsd(10, 2);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(TokenPayments.TokenNotAllowed.selector, address(usd)));
+        vm.expectRevert(abi.encodeWithSelector(ZyloRooms.UnexpectedNativeValue.selector, 25e18));
         rooms.openRoom{value: 25e18}(usdEvent, _list(bob), 0, ROOM_CHANNEL);
+        uint256 dollarEvent = _createAnyUsd(10, 2);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(ZyloRooms.PaymentTokenRequired.selector, dollarEvent));
+        rooms.openRoom(dollarEvent, _list(bob), 0, ROOM_CHANNEL);
 
         // Not enough seats for the whole room.
         uint256 small = _createEvent(3, 2);
@@ -251,7 +257,7 @@ contract ZyloRoomsTest is ZyloRoomsBase {
         emit ZyloRooms.RoomJoined(roomId, dave, 4, 4);
         for (uint256 i; i < 4; ++i) {
             vm.expectEmit(address(booking));
-            emit ZyloBooking.TicketsBooked(id, members[i], ROOM_CHANNEL, first + i, 1, PRICE, false);
+            emit ZyloBooking.TicketsBooked(id, members[i], ROOM_CHANNEL, first + i, 1, PRICE, false, NATIVE);
         }
         vm.expectEmit(address(rooms));
         emit ZyloRooms.RoomFilled(roomId, id, first, 4);

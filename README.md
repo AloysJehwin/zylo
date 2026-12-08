@@ -25,12 +25,12 @@ transaction.
 | Step | What happens | Where |
 |---|---|---|
 | Organizer approval | The registry owner approves an organizer wallet and records only a hash of the off-chain approval evidence | `OperatorRegistry` |
-| Publish | The organizer creates one canonical event: price (BNB or free), capacity, cap per Agent ID, sale window, return deadline and fee. The policy is immutable | `ZyloBooking.createEvent` |
-| Book | Any channel prepares the call; the buyer's own wallet sends it. The contract checks Agent ID, sale window, inventory and cap, takes exact payment into escrow, and mints a non-transferable ticket | `book(eventId, qty, channel)` |
-| Book with friends | A host opens a room of 2–6 and pays their share; each invited friend joins from their own Agent ID wallet and pays their own share. The last join issues everyone's ticket at once. If the room doesn't fill, everyone gets 100% back | `ZyloRooms` |
+| Publish | The organizer creates one canonical event: price (BNB, US dollars, or free; a dollar price is paid in any accepted stablecoin: USDT, USDC, USD1 or FDUSD), capacity, cap per Agent ID, sale window, return deadline and fee. The policy is immutable | `ZyloBooking.createEvent` |
+| Book | Any channel prepares the call; the buyer's own wallet sends it. The contract checks Agent ID, sale window, inventory and cap, takes exact payment into escrow (BNB, or the stablecoin the buyer picked after an exact-amount approval), and mints a non-transferable ticket | `book`, `bookWithToken` |
+| Book with friends | A host opens a room of 2–6 and pays their share; each invited friend joins from their own Agent ID wallet and pays their own share, each in the coin they choose. The last join issues everyone's ticket at once. If the room doesn't fill, everyone gets 100% back | `ZyloRooms` |
 | Can't go? | Return the ticket to the protocol before the deadline for the price minus the published fee. The seat goes to the waitlist first (exclusive, time-limited offer), so no one can hand it to a buyer they picked | `returnTicket`, `joinWaitlist` |
 | Entry | The door shows a fresh challenge. The guest's linked phone answers it with its check-in key, or the holder's wallet signs it. An authorized scanner redeems the ticket once. The proof is valid for at most 10 minutes | `redeemWithCheckInKey`, `redeemWithSignature` |
-| Money | Payments stay in per-event escrow until `settlesAt`: when returns close, and never earlier than 24 hours before the start. Until then a cancellation refunds every active ticket in full | `settlesAt`, `withdrawProceeds`, `cancelEvent`, `claimRefund` |
+| Money | Payments stay in per-event escrow until `settlesAt`: when returns close, and never earlier than 24 hours before the start. Until then a cancellation refunds every active ticket in full. Refunds go back in the coin each ticket was paid with; the organizer is paid out per coin. See [docs/STABLECOINS.md](docs/STABLECOINS.md) | `settlesAt`, `withdrawProceeds`, `cancelEvent`, `claimRefund` |
 
 Zylo never signs and never holds keys. Every state change is prepared and simulated first,
 then completed by the wallet owner: through their assistant, the `zylo` CLI, or (console only)

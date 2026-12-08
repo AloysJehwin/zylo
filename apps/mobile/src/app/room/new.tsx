@@ -8,17 +8,22 @@ import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 import type { Address } from 'viem';
 import { validateRoomOpen } from '@zylo/sdk/browser';
-import { openRoomAction } from '../../chain/actions';
+import { openRoomSteps } from '../../chain/actions';
 import { MAX_ROOM_FRIENDS, MAX_ROOM_TTL_SECONDS } from '../../chain/limits';
 import { isAgentIdHolder } from '../../chain/reads';
 import { AddressField } from '../../components/AddressField';
 import { Cover } from '../../components/Cover';
+import { PayWithPicker } from '../../components/PayWithPicker';
 import { Screen } from '../../components/Screen';
 import { Button, Card, Chip, EmptyState, IconButton, ListGroup, ListRow, Loading, Note, SectionTitle, Txt } from '../../components/ui';
-import { formatBnb, formatDateTime, formatDuration, parseAddressInput, parseId, plural, sameAddress } from '../../lib/format';
+import { formatDateTime, formatDuration, parseAddressInput, parseId, plural, sameAddress } from '../../lib/format';
+import { friendlyError } from '../../lib/errors';
+import { money, priceOf } from '../../lib/money';
 import { useHandoff } from '../../state/handoff';
 import { useLive } from '../../state/live';
+import { usePayWith } from '../../state/payWith';
 import { useAllowance, useEvent, useRoomsSupported } from '../../state/queries';
+import { deployment } from '../../config/network';
 import { useSession } from '../../state/session';
 import { color, radius, space } from '../../theme/tokens';
 
@@ -41,6 +46,10 @@ export default function NewRoomScreen() {
   const roomsOk = useRoomsSupported();
   const [friends, setFriends] = useState<string[]>(['']);
   const [expiry, setExpiry] = useState<ExpiryId>('24h');
+  // Your share is one seat at the event price, paid to ZyloRooms.
+  const pay = usePayWith(e, wallet, deployment?.rooms ?? null, e?.price ?? 0n);
+  const coin = pay.coin;
+  const short = pay.selected?.enough === false;
 
   const parsed = friends.map((f) => parseAddressInput(f));
   const valid = parsed.filter((a): a is Address => a !== null);
@@ -84,11 +93,17 @@ export default function NewRoomScreen() {
   }
 
   const size = valid.length + 1;
-  const ready = valid.length === friends.length && valid.length >= 1 && problems.length === 0;
+  // A US-dollar event's coins load first: until then the button waits (disabled).
+  const ready = valid.length === friends.length && valid.length >= 1 && problems.length === 0 && !!coin && !short;
+  // "$5 USDT" once a coin is picked for a US-dollar event, else the event's own price ("0.01 BNB").
+  const share = e.price === 0n ? null : coin && !coin.native && e.anyUsd ? money(e.price, coin) : priceOf(e);
+  const friendsReady = valid.length === friends.length && valid.length >= 1 && problems.length === 0;
+  const footerTitle = !friendsReady ? 'Add friends to continue' : short && coin ? `Not enough ${coin.symbol}` : `Review · pay your share ${share ?? '(free)'}`;
 
   const open = () => {
+    if (!coin) return;
     // When the room shows up on chain, the room page opens behind the sheet ("Done" reveals it).
-    handoff.open(openRoomAction(e, wallet, valid, expiresAt), {
+    handoff.open(openRoomSteps(e, wallet, valid, expiresAt, coin), {
       onDone: (r) => {
         if (r.roomId) router.replace(`/room/${r.roomId}`);
       },
@@ -100,7 +115,7 @@ export default function NewRoomScreen() {
       back
       tint={e.theme.tint}
       title="Book with friends"
-      footer={<Button title={ready ? `Review · pay your share ${e.price === 0n ? '(free)' : formatBnb(e.price)}` : 'Add friends to continue'} size="lg" full disabled={!ready} onPress={open} />}
+      footer={<Button title={footerTitle} size="lg" full disabled={!ready} onPress={open} />}
     >
       <Card style={{ flexDirection: 'row', gap: space.md, alignItems: 'center' }}>
         <Cover theme={e.theme} size={56} radius={radius.md} />
@@ -109,7 +124,7 @@ export default function NewRoomScreen() {
             {e.name}
           </Txt>
           <Txt variant="small">
-            {formatDateTime(e.startsAt)} · {e.price === 0n ? 'Free' : `${formatBnb(e.price)} each`}
+            {formatDateTime(e.startsAt)} · {e.price === 0n ? 'Free' : `${priceOf(e)} each`}
           </Txt>
         </View>
       </Card>
@@ -150,11 +165,30 @@ export default function NewRoomScreen() {
           : `Friends have until ${formatDateTime(expiresAt)} (${formatDuration(expiresAt - e.now)}).`}
       </Txt>
 
+      {pay.multi && (
+        <>
+          <SectionTitle>Your share</SectionTitle>
+          <PayWithPicker pay={pay} amount={e.price} hint="Priced in US dollars. Each friend picks their own coin when they join." />
+        </>
+      )}
+      {e.anyUsd && !coin && !!pay.error && (
+        <View style={{ marginTop: space.lg }}>
+          <Note tone="bad" title="Couldn’t read the accepted coins">
+            {friendlyError(pay.error)}
+          </Note>
+        </View>
+      )}
+
       <SectionTitle>Summary</SectionTitle>
       <ListGroup>
         <ListRow icon="users" label="Seats held" value={`${size} (you + ${plural(valid.length, 'friend')})`} />
-        <ListRow icon="credit-card" label="You pay now" value={e.price === 0n ? 'Free' : formatBnb(e.price)} detail="Only your own share. Each friend pays theirs from their own wallet." />
-        <ListRow icon="rotate-ccw" label="If it doesn’t fill" value="100% back" detail="After it closes anyone can dissolve the room; everyone who paid claims a full refund." />
+        <ListRow icon="credit-card" label="You pay now" value={share ?? 'Free'} detail="Only your own share. Each friend pays theirs from their own wallet." />
+        <ListRow
+          icon="rotate-ccw"
+          label="If it doesn’t fill"
+          value="100% back"
+          detail={`After it closes anyone can dissolve the room; everyone who paid claims a full refund${e.anyUsd ? ', in the coin they paid with' : ''}.`}
+        />
         <ListRow icon="user-check" label="Limits" value={`${e.perWalletCap} per wallet`} detail="Each seat counts against that person’s limit while the room is open." />
       </ListGroup>
 

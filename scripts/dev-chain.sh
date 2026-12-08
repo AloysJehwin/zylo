@@ -21,7 +21,7 @@ ANVIL=$!
 trap 'kill $ANVIL 2>/dev/null' EXIT
 for _ in $(seq 50); do cast chain-id --rpc-url "$RPC" >/dev/null 2>&1 && break; sleep 0.2; done
 
-unset ZYLO_ADMIN AGENT_ID_REGISTRY PAYMENT_TOKENS
+unset ZYLO_ADMIN AGENT_ID_REGISTRY PAYMENT_TOKENS USD_STABLECOINS # local: fresh mock coins
 MOCK_HOLDERS="$HOLDERS" forge script contracts/script/DeployCore.s.sol --rpc-url "$RPC" --broadcast \
   --private-key "$DEPLOYER_PK" >/dev/null
 DEMO_SCANNER="$SCANNER" forge script contracts/script/SeedDemo.s.sol --rpc-url "$RPC" --broadcast \
@@ -36,7 +36,8 @@ Deployment: $DEPLOYMENT
   booking $(addr booking)
   rooms   $(addr rooms)
 Demo events: 1 free meetup (cap 2/wallet), 2 paid concert 0.001 BNB, 3 tiny room (2 seats, waitlist),
-  4 fictional match 0.002 BNB (cap 2, rooms, full refund until 3 h before, then settles)
+  4 fictional match 0.002 BNB (cap 2, rooms, full refund until 3 h before, then settles),
+  5 dollar night \$5 in any mock stablecoin (USDT/USDC/FDUSD; #0-#5 hold 1,000 of each)
 Accounts (anvil test keys):
   #0 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266  admin + approved organizer
   #1-#4 Agent ID holders (mock): ${HOLDERS//,/ }

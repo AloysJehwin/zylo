@@ -15,7 +15,7 @@ contract ZyloBookingReturnsTest is ZyloBookingBase {
         uint256 before = alice.balance;
 
         vm.expectEmit(address(booking));
-        emit ZyloBooking.TicketReturned(id, 1, alice, PRICE - fee);
+        emit ZyloBooking.TicketReturned(id, 1, alice, PRICE - fee, NATIVE);
         vm.expectEmit(address(booking));
         emit ZyloBooking.SeatReleased(id);
         vm.prank(alice);
@@ -297,7 +297,7 @@ contract ZyloBookingWaitlistTest is ZyloBookingBase {
         booking.book{value: PRICE / 2}(id, 1, SITE_A);
 
         vm.expectEmit(address(booking));
-        emit ZyloBooking.TicketsBooked(id, waiters[0], SITE_B, 3, 1, PRICE, true);
+        emit ZyloBooking.TicketsBooked(id, waiters[0], SITE_B, 3, 1, PRICE, true, NATIVE);
         vm.prank(waiters[0]);
         booking.book{value: PRICE}(id, 1, SITE_B);
 

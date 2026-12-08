@@ -36,6 +36,7 @@ import { agentIdProbeAbi, mockErc20Abi, operatorRegistryAbi, zyloBookingAbi, zyl
 import type { ActionIntent } from './intents.ts';
 import type { NetworkConfig } from './networks.ts';
 import type { DecodedEvent } from './receipts.ts';
+import { formatUsd, isAnyUsd, knownStablecoinInfo, MAX_USD_STABLECOINS, USD_PRICE } from './stablecoins.ts';
 
 // ------------------------------------------------------------------------------ constants
 
@@ -168,6 +169,8 @@ export interface TokenInfo {
   symbol: string;
   decimals: number;
   native: boolean;
+  /** a USD stablecoin of the deployment (or USD_PRICE itself): amounts read as dollars, "$5 USDT" */
+  usd?: boolean;
 }
 
 export const BNB_TOKEN: TokenInfo = { address: NATIVE_TOKEN, symbol: 'BNB', decimals: 18, native: true };
@@ -181,8 +184,91 @@ export async function getTokenInfo(client: PublicClient, token: Address): Promis
   return { address: getAddress(token), symbol: sanitizeText(symbol, 16) || 'TOKEN', decimals: Number(decimals), native: false };
 }
 
+/** "0.01 BNB", "5 CAKE"; USD stablecoins "$5 USDT"; ANY_USD prices "$5". */
 export function formatAmount(amount: bigint, token: TokenInfo = BNB_TOKEN): string {
+  if (isAnyUsd(token.address)) return formatUsd(amount, token.decimals);
+  if (token.usd) return `${formatUsd(amount, token.decimals)} ${token.symbol}`;
   return `${formatUnits(amount, token.decimals)} ${token.symbol}`;
+}
+
+/** How a payment reads in a sentence: "$5 in USDT", "0.01 BNB", "5 CAKE", "$5" (a USD price). */
+export function formatPayment(amount: bigint, token: TokenInfo = BNB_TOKEN): string {
+  if (token.usd && !isAnyUsd(token.address)) return `${formatUsd(amount, token.decimals)} in ${token.symbol}`;
+  return formatAmount(amount, token);
+}
+
+/** Display price of an event: "$5" (US dollars, any accepted stablecoin), "0.01 BNB", "5 USDT", or "Free". */
+export function formatPrice(event: Pick<BookingEvent, 'price' | 'paymentToken' | 'token'>): string {
+  if (event.price === 0n) return 'Free';
+  if (isAnyUsd(event.paymentToken)) return formatUsd(event.price);
+  return formatAmount(event.price, event.token);
+}
+
+/**
+ * "Paid $5 in USDT · refunds go back in USDT" (what a ticket cost and where refunds go). For a
+ * ticket that was already returned or refunded: "Paid $5 in USDT · refunded in USDT".
+ */
+export function ticketPaymentNote(price: bigint, paidToken: TokenInfo, status?: TicketStatusName): string {
+  if (price === 0n) return 'Free ticket';
+  const paid = `Paid ${formatPayment(price, paidToken)}`;
+  if (status === 'Returned' || status === 'Refunded') return `${paid} · refunded in ${paidToken.symbol}`;
+  if (status === 'Redeemed') return paid;
+  return `${paid} · refunds go back in ${paidToken.symbol}`;
+}
+
+// ------------------------------------------------------------------------------ stablecoins
+
+const stablecoinCache = new Map<string, Promise<TokenInfo[]>>();
+
+async function chainIdOf(client: PublicClient): Promise<number> {
+  return client.chain?.id ?? (await client.getChainId());
+}
+
+/**
+ * The USD stablecoins a ZyloBooking deployment accepts (ZyloBooking.usdStablecoins(), fixed at
+ * deployment), in contract order, each with `usd: true`. Symbols come from KNOWN_STABLECOINS on
+ * chains that have them (BSC), else from the token itself (sanitized). Cached per chain + booking.
+ */
+export async function getUsdStablecoins(client: PublicClient, booking: Address): Promise<TokenInfo[]> {
+  const chainId = await chainIdOf(client);
+  const key = `${chainId}:${booking.toLowerCase()}`;
+  const hit = stablecoinCache.get(key);
+  if (hit) return hit;
+  const load = (async () => {
+    let list: readonly Address[];
+    try {
+      list = await client.readContract({ address: booking, abi: zyloBookingAbi, functionName: 'usdStablecoins' });
+    } catch (e) {
+      const why = e instanceof BaseError ? e.shortMessage : e instanceof Error ? e.message : String(e);
+      throw new Error(`Could not read the accepted USD stablecoins from ZyloBooking ${booking} (deployments from before stablecoin payments have none): ${why}`);
+    }
+    return Promise.all(list.map(async (a) => knownStablecoinInfo(a, chainId) ?? { ...(await getTokenInfo(client, a)), usd: true }));
+  })();
+  stablecoinCache.set(key, load);
+  load.catch(() => stablecoinCache.delete(key));
+  return load;
+}
+
+/**
+ * TokenInfo for any payment-token address: BNB for address(0), USD_PRICE for ANY_USD, the
+ * deployment's stablecoin entry (usd: true) when listed, else symbol()/decimals() on chain.
+ * `cache` (address → info) avoids repeat reads within one list call.
+ */
+export async function resolveTokenInfo(
+  client: PublicClient,
+  booking: Address,
+  token: Address,
+  cache?: Map<string, TokenInfo>,
+): Promise<TokenInfo> {
+  if (getAddress(token) === NATIVE_TOKEN) return BNB_TOKEN;
+  if (isAnyUsd(token)) return USD_PRICE;
+  const key = token.toLowerCase();
+  const hit = cache?.get(key);
+  if (hit) return hit;
+  const coins = await getUsdStablecoins(client, booking).catch((): TokenInfo[] => []);
+  const info = coins.find((c) => c.address.toLowerCase() === key) ?? (await getTokenInfo(client, token));
+  cache?.set(key, info);
+  return info;
 }
 
 // ------------------------------------------------------------------------------ details
@@ -264,10 +350,15 @@ export interface BookingEvent {
   name: string;
   organizer: Address;
   organizerActive: boolean;
+  /** address(0) = BNB, an ERC-20, or ANY_USD (US dollars: each guest picks an accepted stablecoin) */
   paymentToken: Address;
+  /** the price unit: BNB_TOKEN, the ERC-20, or USD_PRICE for ANY_USD events (not a coin: see paymentOptions) */
   token: TokenInfo;
-  /** per ticket, in token units */
+  /** priced in US dollars, payable with any accepted USD stablecoin (paymentToken == ANY_USD) */
+  anyUsd: boolean;
+  /** per ticket, in token units (18-decimal dollars for ANY_USD) */
   price: bigint;
+  /** "0.01 BNB", "$5", "5 USDT" or "free" */
   priceFormatted: string;
   /** what a voluntary return pays back per ticket (price minus the return fee) */
   refundOnReturn: bigint;
@@ -351,17 +442,14 @@ export async function getEvent(client: PublicClient, booking: Address, eventId: 
     operatorRegistryOf(client, booking),
     ctx.now !== undefined ? Promise.resolve(ctx.now) : chainNow(client),
   ]);
-  const tokenKey = info.paymentToken.toLowerCase();
-  let token = ctx.tokens?.get(tokenKey);
+  const anyUsd = isAnyUsd(info.paymentToken);
   const window = { returnDeadline: Number(info.returnDeadline), startsAt: Number(info.startsAt) };
-  const [organizerActive, resolvedToken, settles, roomHeld] = await Promise.all([
+  const [organizerActive, token, settles, roomHeld] = await Promise.all([
     client.readContract({ address: registry, abi: operatorRegistryAbi, functionName: 'isActiveOperator', args: [info.organizer] }),
-    token ? Promise.resolve(token) : getTokenInfo(client, info.paymentToken),
+    resolveTokenInfo(client, booking, info.paymentToken, ctx.tokens),
     getSettlesAt(client, booking, id, window),
     client.readContract({ address: booking, abi: zyloBookingAbi, functionName: 'roomHeldSeats', args: [id] }).catch(() => 0n),
   ]);
-  token = resolvedToken;
-  ctx.tokens?.set(tokenKey, token);
   const fee = (info.price * BigInt(info.returnFeeBps)) / 10_000n;
   const base = {
     canceled: info.canceled,
@@ -378,6 +466,7 @@ export async function getEvent(client: PublicClient, booking: Address, eventId: 
     organizerActive,
     paymentToken: info.paymentToken,
     token,
+    anyUsd,
     price: info.price,
     priceFormatted: info.price === 0n ? 'free' : formatAmount(info.price, token),
     refundOnReturn: info.price - fee,
@@ -523,13 +612,28 @@ export interface TicketInfo {
   holder: Address | null;
   /** live on-chain presentation (fallback check-in), if any */
   presentation: { challenge: Hex; expiresAt: number } | null;
+  /** the coin this ticket was paid with (ZyloBooking.ticketPaymentToken); returns and refunds go back in it */
+  paymentToken: Address;
+  paidToken: TokenInfo;
 }
 
 export async function getTicket(client: PublicClient, booking: Address, ticketId: bigint | number | string): Promise<TicketInfo> {
-  const id = toBigInt(ticketId, 'ticketId');
-  const [[t, holder], p] = await Promise.all([
+  const t = await readTicket(client, booking, toBigInt(ticketId, 'ticketId'));
+  // deployments from before stablecoin payments: a ticket is paid in its event's coin
+  const paymentToken = t.paymentToken ?? (await readEventInfo(client, booking, t.eventId)).paymentToken;
+  return { ...t, paymentToken, paidToken: await resolveTokenInfo(client, booking, paymentToken) };
+}
+
+/** The ticket without token resolution; paymentToken is null on deployments without ticketPaymentToken. */
+async function readTicket(
+  client: PublicClient,
+  booking: Address,
+  id: bigint,
+): Promise<Omit<TicketInfo, 'paidToken' | 'paymentToken'> & { paymentToken: Address | null }> {
+  const [[t, holder], p, coin] = await Promise.all([
     client.readContract({ address: booking, abi: zyloBookingAbi, functionName: 'getTicket', args: [id] }),
     client.readContract({ address: booking, abi: zyloBookingAbi, functionName: 'presentationOf', args: [id] }),
+    client.readContract({ address: booking, abi: zyloBookingAbi, functionName: 'ticketPaymentToken', args: [id] }).catch((): Address | null => null),
   ]);
   return {
     ticketId: id,
@@ -538,6 +642,7 @@ export async function getTicket(client: PublicClient, booking: Address, ticketId
     status: TICKET_STATUS[t.status] ?? 'None',
     holder: holder === zeroAddress ? null : holder,
     presentation: p.expiresAt === 0n ? null : { challenge: p.challenge, expiresAt: Number(p.expiresAt) },
+    paymentToken: coin,
   };
 }
 
@@ -574,6 +679,10 @@ export interface TicketWithEvent extends TicketInfo {
   returnsCloseAt: number;
   canReturn: boolean;
   canClaimRefund: boolean;
+  /** what the ticket cost, in paidToken units */
+  price: bigint;
+  /** "Paid $5 in USDT · refunds go back in USDT" */
+  paymentNote: string;
 }
 
 /** Every ticket a wallet ever booked, newest first, with the event name and what it can do now. */
@@ -585,10 +694,15 @@ export async function listTickets(
 ): Promise<TicketWithEvent[]> {
   const ids = (await ticketsOf(client, booking, wallet)).reverse().slice(0, Math.min(opts.limit ?? 100, 500));
   const now = await chainNow(client);
-  const tickets = await Promise.all(ids.map((id) => getTicket(client, booking, id)));
-  const eventIds = [...new Set(tickets.map((t) => t.eventId))];
+  const raw = await Promise.all(ids.map((id) => readTicket(client, booking, id)));
+  const eventIds = [...new Set(raw.map((t) => t.eventId))];
   const events = new Map<bigint, Awaited<ReturnType<typeof readEventInfo>>>();
   await Promise.all(eventIds.map(async (id) => events.set(id, await readEventInfo(client, booking, id))));
+  // older deployments have no ticketPaymentToken: the ticket was paid in its event's coin
+  const withCoin = raw.map((t) => ({ ...t, paymentToken: getAddress(t.paymentToken ?? events.get(t.eventId)?.paymentToken ?? NATIVE_TOKEN) }));
+  const tokens = new Map<string, TokenInfo>();
+  await Promise.all([...new Set(withCoin.map((t) => t.paymentToken))].map(async (c) => tokens.set(c, await resolveTokenInfo(client, booking, c))));
+  const tickets: TicketInfo[] = withCoin.map((t) => ({ ...t, paidToken: tokens.get(t.paymentToken) ?? BNB_TOKEN }));
   const out: TicketWithEvent[] = [];
   for (const t of tickets) {
     if (opts.onlyActive && t.status !== 'Active') continue;
@@ -604,6 +718,8 @@ export async function listTickets(
       returnsCloseAt: closesAt,
       canReturn: mine && t.status === 'Active' && !!e && !e.canceled && now <= closesAt,
       canClaimRefund: mine && t.status === 'Active' && !!e && e.canceled,
+      price: e?.price ?? 0n,
+      paymentNote: ticketPaymentNote(e?.price ?? 0n, t.paidToken, t.status),
     });
   }
   return out;
@@ -796,27 +912,61 @@ export interface BookQuote {
   token?: TokenInfo;
 }
 
-/** Exact payment for `quantity` tickets: BNB goes in msg.value, ERC-20 needs a prior approve. */
-export function bookingCost(event: BookQuote, quantity: number | bigint): { total: bigint; value: bigint; native: boolean } {
+/**
+ * Checks that `token` can pay for an event priced in `paymentToken` (mirrors
+ * ZyloBooking.acceptsPaymentToken as far as it can without chain reads): any concrete coin for
+ * ANY_USD events (the contract still checks it is listed), else exactly the event's coin.
+ */
+export function assertPaymentToken(event: { eventId: bigint; paymentToken: Address; token?: TokenInfo }, token: TokenInfo): void {
+  if (isAnyUsd(token.address)) throw new Error('USD is a price, not a coin: pick which stablecoin pays (e.g. USDT).');
+  if (isAnyUsd(event.paymentToken)) {
+    if (token.native) throw new Error(`Event #${event.eventId} is priced in US dollars: pay with one of its stablecoins, not BNB (swap in your wallet first).`);
+    return;
+  }
+  if (getAddress(token.address) !== getAddress(event.paymentToken)) {
+    const want = getAddress(event.paymentToken) === NATIVE_TOKEN ? 'BNB' : (event.token?.symbol ?? event.paymentToken);
+    throw new Error(`Event #${event.eventId} only accepts ${want}, not ${sanitizeText(token.symbol, 16)}.`);
+  }
+}
+
+/**
+ * Exact payment for `quantity` tickets: BNB goes in msg.value, an ERC-20 needs a prior exact
+ * approve. `token` is the coin the guest pays with (required to know `native` for ANY_USD events).
+ */
+export function bookingCost(event: BookQuote, quantity: number | bigint, token?: TokenInfo): { total: bigint; value: bigint; native: boolean } {
   const q = BigInt(quantity);
   const total = event.price * q;
-  const native = getAddress(event.paymentToken) === NATIVE_TOKEN;
+  const native = token ? token.native : getAddress(event.paymentToken) === NATIVE_TOKEN;
   return { total, value: native ? total : 0n, native };
 }
 
-export function prepareBook(t: BookingTarget, p: { event: BookQuote; quantity: number | bigint; channel: string }): PreparedCall {
+/**
+ * book(), or bookWithToken() when the event is ANY_USD or a `token` is given. An ANY_USD event
+ * needs `token` (one of paymentOptions). ERC-20 payment needs an exact prior approve
+ * (prepareApprove / planPayment, spender ZyloBooking); BNB goes in msg.value.
+ */
+export function prepareBook(t: BookingTarget, p: { event: BookQuote; quantity: number | bigint; channel: string; token?: TokenInfo }): PreparedCall {
   const q = BigInt(p.quantity);
   if (q < 1n || q > 65_535n) throw new Error('quantity must be between 1 and the per-wallet cap');
   const channel = channelId(p.channel);
-  const { total, value } = bookingCost(p.event, q);
-  const token = p.event.token ?? (getAddress(p.event.paymentToken) === NATIVE_TOKEN ? BNB_TOKEN : undefined);
-  const paying = total === 0n ? 'free (gas only)' : token ? `paying ${formatAmount(total, token)}` : `paying ${total} token units`;
-  return bookingCall(
-    t,
-    encodeFunctionData({ abi: zyloBookingAbi, functionName: 'book', args: [p.event.eventId, q, channel] }),
-    `ZyloBooking.book — ${q} ticket(s) for "${sanitizeText(p.event.name, 96)}" (event #${p.event.eventId}) via channel "${channelLabel(channel)}", ${paying}`,
-    value,
-  );
+  if (isAnyUsd(p.event.paymentToken) && !p.token) {
+    throw new Error(
+      `Pick which stablecoin to pay with: event #${p.event.eventId} is priced in US dollars (${formatUsd(p.event.price)} per ticket) and each guest pays with one of its accepted stablecoins.`,
+    );
+  }
+  if (p.token) assertPaymentToken(p.event, p.token);
+  const { total, value } = bookingCost(p.event, q, p.token);
+  const token = p.token ?? p.event.token ?? (getAddress(p.event.paymentToken) === NATIVE_TOKEN ? BNB_TOKEN : undefined);
+  const paying = total === 0n ? 'free (gas only)' : token ? `paying ${formatPayment(total, token)}` : `paying ${total} token units`;
+  const what = `${q} ticket(s) for "${sanitizeText(p.event.name, 96)}" (event #${p.event.eventId}) via channel "${channelLabel(channel)}", ${paying}`;
+  return p.token
+    ? bookingCall(
+        t,
+        encodeFunctionData({ abi: zyloBookingAbi, functionName: 'bookWithToken', args: [p.event.eventId, q, channel, getAddress(p.token.address)] }),
+        `ZyloBooking.bookWithToken — ${what}`,
+        value,
+      )
+    : bookingCall(t, encodeFunctionData({ abi: zyloBookingAbi, functionName: 'book', args: [p.event.eventId, q, channel] }), `ZyloBooking.book — ${what}`, value);
 }
 
 export function prepareReturn(t: BookingTarget, ticketId: bigint | number | string, info: { refund?: string; eventName?: string } = {}): PreparedCall {
@@ -911,9 +1061,9 @@ export interface EventParamsInput {
   name: string;
   detailsURI: string;
   detailsHash?: Hex;
-  /** NATIVE_TOKEN (BNB) by default */
+  /** NATIVE_TOKEN (BNB) by default; ANY_USD = US dollars, guests pay with any accepted stablecoin */
   paymentToken?: Address;
-  /** per ticket in token units (wei for BNB); 0 = free */
+  /** per ticket in token units (wei for BNB, 18-decimal dollars for ANY_USD: parseUsd("5")); 0 = free (not for ANY_USD) */
   price: bigint;
   capacity: number;
   perWalletCap: number;
@@ -937,6 +1087,7 @@ export function validateEventParams(p: EventParamsInput, nowSeconds: number): st
   const fee = p.returnFeeBps ?? 0;
   if (!Number.isInteger(fee) || fee < 0 || fee > MAX_RETURN_FEE_BPS) problems.push(`returnFeeBps must be 0-${MAX_RETURN_FEE_BPS} (max 20%)`);
   if (p.price < 0n || p.price >= 2n ** 128n) problems.push('price out of range');
+  if (p.paymentToken && isAnyUsd(p.paymentToken) && p.price === 0n) problems.push('a US-dollar price must be above $0 (free events are priced in BNB)');
   if (!(p.salesStart < p.salesEnd)) problems.push('salesStart must be before salesEnd');
   if (!(p.salesEnd > nowSeconds)) problems.push('salesEnd must be in the future');
   if (p.salesEnd > p.startsAt) problems.push('salesEnd must not be after startsAt');
@@ -946,7 +1097,10 @@ export function validateEventParams(p: EventParamsInput, nowSeconds: number): st
   return problems;
 }
 
-export function prepareCreateEvent(t: BookingTarget, p: EventParamsInput, token: TokenInfo = BNB_TOKEN): PreparedCall {
+/** createEvent. `token` formats the summary price (default BNB, or USD_PRICE for ANY_USD events). */
+export function prepareCreateEvent(t: BookingTarget, p: EventParamsInput, token?: TokenInfo): PreparedCall {
+  const anyUsd = !!p.paymentToken && isAnyUsd(p.paymentToken);
+  const unit = token ?? (anyUsd ? USD_PRICE : BNB_TOKEN);
   const params = {
     name: p.name,
     detailsURI: p.detailsURI,
@@ -962,7 +1116,7 @@ export function prepareCreateEvent(t: BookingTarget, p: EventParamsInput, token:
     startsAt: BigInt(p.startsAt),
     offerWindow: p.offerWindow ?? 0,
   };
-  const price = p.price === 0n ? 'free' : formatAmount(p.price, token);
+  const price = p.price === 0n ? 'free' : `${formatAmount(p.price, anyUsd ? USD_PRICE : unit)}${anyUsd ? ' (US dollars: guests pay with any accepted USD stablecoin)' : ''}`;
   return bookingCall(
     t,
     encodeFunctionData({ abi: zyloBookingAbi, functionName: 'createEvent', args: [params] }),
@@ -980,12 +1134,25 @@ export function prepareCancel(t: BookingTarget, eventId: bigint | number | strin
   );
 }
 
-export function prepareWithdraw(t: BookingTarget, eventId: bigint | number | string): PreparedCall {
+/**
+ * withdrawProceeds (every coin with something withdrawable), or withdrawProceedsIn when `token`
+ * is given (one coin, so a paused or blocking coin cannot hold up the others).
+ */
+export function prepareWithdraw(t: BookingTarget, eventId: bigint | number | string, token?: Address | TokenInfo): PreparedCall {
   const id = toBigInt(eventId, 'eventId');
+  if (token !== undefined) {
+    const coin = typeof token === 'string' ? (getAddress(token) === NATIVE_TOKEN ? BNB_TOKEN : (knownStablecoinInfo(token) ?? { address: getAddress(token), symbol: getAddress(token) })) : token;
+    if (isAnyUsd(coin.address)) throw new Error('USD is a price, not a coin: withdraw one stablecoin at a time, or every coin at once without a token.');
+    return bookingCall(
+      t,
+      encodeFunctionData({ abi: zyloBookingAbi, functionName: 'withdrawProceedsIn', args: [id, getAddress(coin.address)] }),
+      `ZyloBooking.withdrawProceedsIn — collect the unlocked ${sanitizeText(coin.symbol, 42)} proceeds of event #${id} (locked until settlement)`,
+    );
+  }
   return bookingCall(
     t,
     encodeFunctionData({ abi: zyloBookingAbi, functionName: 'withdrawProceeds', args: [id] }),
-    `ZyloBooking.withdrawProceeds — collect the unlocked proceeds of event #${id} (locked until the event starts)`,
+    `ZyloBooking.withdrawProceeds — collect the unlocked proceeds of event #${id} in every coin it took (locked until settlement)`,
   );
 }
 
@@ -1100,25 +1267,33 @@ export function settlementPolicy(
   return { refundUntil, settlesAt, text: `${head}; ${tail}` };
 }
 
-/** Plain-language terms and risks to show next to a booking preview. */
-export function bookingRisks(e: BookingEvent, quantity: number, allowance?: BookingAllowance): string[] {
+/**
+ * Plain-language terms and risks to show next to a booking preview. `payWith` is the coin the
+ * guest picked (needed for ANY_USD events; defaults to the event's coin otherwise).
+ */
+export function bookingRisks(e: BookingEvent, quantity: number, allowance?: BookingAllowance, payWith?: TokenInfo): string[] {
   const out: string[] = [];
-  const { total } = bookingCost(e, quantity);
+  const coin = payWith ?? (e.anyUsd ? undefined : e.token);
+  const { total } = bookingCost(e, quantity, coin);
   out.push(
     total === 0n
       ? 'Free event: no ticket payment, only gas.'
-      : `You pay ${formatAmount(total, e.token)} now; the contract holds it in escrow until settlement at ${isoTime(e.settlesAt)}.`,
+      : `You pay ${formatPayment(total, coin ?? e.token)} now; the contract holds it in escrow until settlement at ${isoTime(e.settlesAt)}.`,
   );
+  if (e.anyUsd && !coin && total > 0n) {
+    out.push(`Priced in US dollars: pick which accepted stablecoin pays. ${formatUsd(total)} is ${formatUsd(total).slice(1)} units of whichever coin you pick (no swap, no price oracle).`);
+  }
   out.push(`Policy: ${settlementPolicy(e).text}`);
-  if (!e.token.native && total > 0n) {
-    out.push(`ERC-20 payment: approve ${formatAmount(total, e.token)} to the booking contract ${e.token.address} first, or the booking reverts.`);
+  if (coin && !coin.native && total > 0n) {
+    out.push(`Approve exactly ${formatAmount(total, coin)} to ZyloBooking first (an exact amount, never unlimited), or the booking reverts.`);
+    out.push(`Returns and cancellation refunds go back in ${coin.symbol}, the coin you pay with.`);
   }
   out.push('Tickets are non-transferable: only this wallet can attend or return them (no resale).');
   if (e.now > returnsCloseAt(e)) {
     out.push('The return window has already closed: this booking is final unless the organizer cancels the event.');
   } else if (e.price > 0n) {
     out.push(
-      `Returns until ${isoTime(returnsCloseAt(e))}: refund ${formatAmount(e.refundOnReturn, e.token)} per ticket (return fee ${(e.returnFeeBps / 100).toFixed(2)}%).`,
+      `Returns until ${isoTime(returnsCloseAt(e))}: refund ${formatAmount(e.refundOnReturn, coin ?? e.token)} per ticket (return fee ${(e.returnFeeBps / 100).toFixed(2)}%).`,
     );
   } else {
     out.push(`You can return the ticket until ${isoTime(returnsCloseAt(e))} so the seat goes to the waitlist.`);
@@ -1151,6 +1326,7 @@ const EVENT_PARAM_FIELDS: Record<number, string> = {
   6: 'salesEnd must not be after startsAt',
   7: 'returnDeadline must not be after startsAt',
   8: 'offerWindow must be 0 or between 5 minutes and 7 days',
+  9: 'a US-dollar (ANY_USD) event needs a price above $0, and this deployment must accept at least one USD stablecoin',
 };
 
 const bnb = (v: unknown) => `${formatEther(BigInt(v as bigint))} BNB`;
@@ -1190,10 +1366,10 @@ const ERROR_MESSAGES: Record<string, (a: readonly unknown[]) => string> = {
   NotApprovedOrganizer: ([a]) => `${a} is not an approved organizer (or was revoked) in the OperatorRegistry.`,
   InvalidEventParams: ([f]) => `Invalid event parameters: ${EVENT_PARAM_FIELDS[Number(f)] ?? `field ${f}`}.`,
   InvalidOperatorRegistry: ([r]) => `Invalid OperatorRegistry ${r}.`,
-  TokenNotAllowed: ([t]) => `Token ${t} is not an accepted payment token.`,
+  TokenNotAllowed: ([t]) => `${coinName(t)} is not an accepted payment token.`,
   ZeroAmount: () => 'Amount must not be zero.',
   IncorrectNativeValue: ([exp, got]) => `Wrong BNB amount: the ticket(s) cost ${bnb(exp)} but ${bnb(got)} was sent.`,
-  UnexpectedNativeValue: ([got]) => `This call must not send BNB (${bnb(got)} was attached).`,
+  UnexpectedNativeValue: ([got]) => `This call must not send BNB (${bnb(got)} was attached): token payments are pulled after an exact approve.`,
   ReceivedAmountMismatch: ([exp, got]) => `Token transfer delivered ${got} instead of ${exp} (fee-on-transfer tokens are not supported).`,
   InsufficientReserve: () => 'Contract reserve is insufficient for this payout (should never happen; report it).',
   InsufficientSurplus: () => 'Contract surplus is insufficient for this payout.',
@@ -1233,7 +1409,26 @@ const ERROR_MESSAGES: Record<string, (a: readonly unknown[]) => string> = {
     `${c} cannot dissolve room #${r} now: only the host while it is open, or anyone once it expired, the event was paused or canceled, sales closed or the organizer was revoked.`,
   RoomNotDissolved: ([r]) => `Room #${r} is not dissolved: refunds open only after a dissolve (or leave the room while it is open).`,
   RefundFailed: ([to, amt]) => `Sending the refund of ${bnb(amt)} to ${to} failed (the recipient rejected BNB).`,
+  // stablecoin payments
+  PaymentTokenRequired: ([e]) =>
+    `Pick which stablecoin to pay with: event #${e} is priced in US dollars and each guest pays with one of its accepted stablecoins (bookWithToken / --pay-with / payWith).`,
+  PaymentTokenNotAccepted: ([e, tk]) =>
+    `This event doesn't accept ${coinName(tk)} (event #${e}): pay with one of the coins it lists (paymentOptions, \`zylo stablecoins\`, list_payment_options).`,
+  InvalidUsdStablecoin: ([tk]) =>
+    `${coinName(tk)} cannot be an accepted USD stablecoin (zero, the USD marker, not a contract, not 18 decimals, or listed twice); deployment refused.`,
+  TooManyUsdStablecoins: ([n]) => `${n} USD stablecoins given: a deployment accepts at most ${MAX_USD_STABLECOINS}.`,
+  RoomFillMismatch: ([m, tk]) => `Room fill mismatch (${m} members, ${tk} coins): should never happen; report it.`,
+  SafeERC20FailedOperation: ([tk]) =>
+    `The ${coinName(tk)} transfer failed: check that you approved exactly the amount due to the Zylo contract and that your balance covers it.`,
 };
+
+/** Symbol of a well-known coin, "BNB" for address(0), else the address. */
+function coinName(v: unknown): string {
+  const a = String(v);
+  if (/^0x0{40}$/i.test(a)) return 'BNB';
+  if (isAnyUsd(a)) return 'USD';
+  return knownStablecoinInfo(a)?.symbol ?? a;
+}
 
 /** Human message for a decoded custom error (falls back to `Name(args)`). */
 export function bookingErrorMessage(name: string, args: readonly unknown[] = []): string {
@@ -1327,16 +1522,21 @@ export interface BookPreflight extends PreflightResult {
   firstTicketId?: bigint;
 }
 
-/** Prepares a booking and simulates it from `from`; explains rejections (cap, sold out, no Agent ID...). */
+/**
+ * Prepares a booking and simulates it from `from`; explains rejections (cap, sold out, no Agent
+ * ID...). With an ERC-20 the approve must already be confirmed, or this fails on the allowance.
+ */
 export async function simulateBook(
   client: PublicClient,
   t: BookingTarget,
-  p: { from: Address; event: BookQuote; quantity: number | bigint; channel: string },
+  p: { from: Address; event: BookQuote; quantity: number | bigint; channel: string; token?: TokenInfo },
 ): Promise<BookPreflight> {
   const call = prepareBook(t, p);
   const res = await simulateCall(client, call, p.from);
   if (!res.ok || !res.returnData || res.returnData === '0x') return { ...res, call };
-  const firstTicketId = decodeFunctionResult({ abi: zyloBookingAbi, functionName: 'book', data: res.returnData });
+  const firstTicketId = p.token
+    ? decodeFunctionResult({ abi: zyloBookingAbi, functionName: 'bookWithToken', data: res.returnData })
+    : decodeFunctionResult({ abi: zyloBookingAbi, functionName: 'book', data: res.returnData });
   return { ...res, call, firstTicketId };
 }
 
@@ -1346,12 +1546,49 @@ function amountText(v: unknown, token: TokenInfo): string {
   return formatAmount(BigInt(v as bigint), token);
 }
 
-/** One human line per Zylo booking/registry event (null for noise such as Transfer/Locked). */
-export function describeZyloEvent(ev: DecodedEvent, token: TokenInfo = BNB_TOKEN): string | null {
+/**
+ * Room refund logs do not name their coin: decodeZyloEvents adds `paymentToken` from the refund's
+ * ERC-20 Transfer. Without it, use the caller's coin when it passed exactly one, else say the
+ * share came back in the coin it was paid with (BNB and every USD stablecoin have 18 decimals).
+ */
+function shareText(v: unknown, a: Record<string, unknown>, known: readonly TokenInfo[]): string {
+  if (typeof a.paymentToken === 'string') return amountText(v, coinOfLog(a, known, BNB_TOKEN));
+  const only = known.length === 1 ? known[0] : undefined;
+  return only ? amountText(v, only) : `${formatUnits(BigInt(v as bigint), 18)} (in the coin the share was paid with)`;
+}
+
+/**
+ * The coin a log names (its `paymentToken` arg): BNB, USD_PRICE, a token from `known`, a
+ * well-known stablecoin, or a placeholder; `fallback` when the log names no coin.
+ */
+function coinOfLog(a: Record<string, unknown>, known: readonly TokenInfo[], fallback: TokenInfo): TokenInfo {
+  const addr = a.paymentToken;
+  if (typeof addr !== 'string' || !isHex(addr) || addr.length !== 42) return fallback;
+  if (/^0x0{40}$/i.test(addr)) return BNB_TOKEN;
+  if (isAnyUsd(addr)) return USD_PRICE;
+  const hit = known.find((t) => t.address.toLowerCase() === addr.toLowerCase());
+  if (hit) return hit;
+  return knownStablecoinInfo(addr) ?? { address: getAddress(addr), symbol: `token ${addr.slice(0, 6)}…${addr.slice(-4)}`, decimals: 18, native: false };
+}
+
+/**
+ * One human line per Zylo booking/registry event (null for noise such as Transfer/Locked).
+ * `tokens`: the coin(s) amounts may be in. Logs that name their coin (TicketsBooked,
+ * TicketReturned, TicketRefunded, ProceedsWithdrawn) are matched against this list (pass the
+ * deployment's stablecoins on chains without KNOWN_STABLECOINS); other logs use the first entry.
+ */
+export function describeZyloEvent(ev: DecodedEvent, tokens: TokenInfo | readonly TokenInfo[] = BNB_TOKEN): string | null {
   const a = ev.args as Record<string, unknown>;
+  const known: readonly TokenInfo[] = Array.isArray(tokens) ? tokens : [tokens as TokenInfo];
+  const token = known[0] ?? BNB_TOKEN;
+  const coin = coinOfLog(a, known, token);
   switch (ev.eventName) {
-    case 'EventCreated':
-      return `Created event #${a.eventId} "${sanitizeText(String(a.name), 96)}" (${a.capacity} seats, cap ${a.perWalletCap}/wallet)`;
+    case 'EventCreated': {
+      const priced = typeof a.price === 'bigint' && typeof a.paymentToken === 'string'
+        ? `, ${a.price === 0n ? 'free' : `${amountText(a.price, coin)} each`}${isAnyUsd(a.paymentToken) ? ' (any accepted USD stablecoin)' : ''}`
+        : '';
+      return `Created event #${a.eventId} "${sanitizeText(String(a.name), 96)}" (${a.capacity} seats, cap ${a.perWalletCap}/wallet${priced})`;
+    }
     case 'EventPaused':
       return `Event #${a.eventId} ${a.paused ? 'paused' : 'resumed'}`;
     case 'EventCanceled':
@@ -1360,12 +1597,12 @@ export function describeZyloEvent(ev: DecodedEvent, token: TokenInfo = BNB_TOKEN
       const first = BigInt(a.firstTicketId as bigint);
       const q = BigInt(a.quantity as bigint);
       const range = q === 1n ? `#${first}` : `#${first}–#${first + q - 1n}`;
-      return `Booked ${q} ticket(s) ${range} for event #${a.eventId} via "${channelLabel(a.channel as Hex)}", paid ${amountText(a.paid, token)}${a.viaWaitlistOffer ? ' (claimed a waitlist offer)' : ''}`;
+      return `Booked ${q} ticket(s) ${range} for event #${a.eventId} via "${channelLabel(a.channel as Hex)}", paid ${formatPayment(BigInt(a.paid as bigint), coin)}${a.viaWaitlistOffer ? ' (claimed a waitlist offer)' : ''}`;
     }
     case 'TicketReturned':
-      return `Returned ticket #${a.ticketId} (event #${a.eventId}); refund ${amountText(a.refund, token)} to ${a.holder}`;
+      return `Returned ticket #${a.ticketId} (event #${a.eventId}); refund ${amountText(a.refund, coin)} to ${a.holder}`;
     case 'TicketRefunded':
-      return `Refunded ticket #${a.ticketId} (event #${a.eventId}): ${amountText(a.amount, token)} to ${a.holder}`;
+      return `Refunded ticket #${a.ticketId} (event #${a.eventId}): ${amountText(a.amount, coin)} to ${a.holder}`;
     case 'WaitlistJoined':
       return `${a.wallet} joined the waitlist of event #${a.eventId}`;
     case 'SeatOffered':
@@ -1379,7 +1616,7 @@ export function describeZyloEvent(ev: DecodedEvent, token: TokenInfo = BNB_TOKEN
     case 'TicketRedeemed':
       return `Ticket #${a.ticketId} checked in (${REDEEM_METHOD[Number(a.method)] ?? a.method}) by scanner ${a.scanner}`;
     case 'ProceedsWithdrawn':
-      return `Organizer ${a.organizer} withdrew ${amountText(a.amount, token)} from event #${a.eventId}`;
+      return `Organizer ${a.organizer} withdrew ${amountText(a.amount, coin)} from event #${a.eventId}`;
     case 'OperatorApproved':
       return `Organizer ${a.operator} approved (attestation ${String(a.attestationRef).slice(0, 10)}…)`;
     case 'OperatorRevoked':
@@ -1401,18 +1638,18 @@ export function describeZyloEvent(ev: DecodedEvent, token: TokenInfo = BNB_TOKEN
     case 'RoomJoined':
       return `${a.member} joined room #${a.roomId} (${a.joined}/${a.size} paid)`;
     case 'RoomLeft':
-      return `${a.member} left room #${a.roomId}; ${amountText(a.refund, token)} refunded`;
+      return `${a.member} left room #${a.roomId}; ${shareText(a.refund, a, known)} refunded`;
     case 'RoomFilled':
       return `Room #${a.roomId} filled: ${a.size} tickets from #${a.firstTicketId} for event #${a.eventId}`;
     case 'RoomDissolved':
       return `Room #${a.roomId} dissolved by ${a.by}; seats returned, members can claim refunds`;
     case 'RoomRefunded':
-      return `${a.member} claimed ${amountText(a.amount, token)} back from room #${a.roomId}`;
+      return `${a.member} claimed ${shareText(a.amount, a, known)} back from room #${a.roomId}`;
     default:
       return null;
   }
 }
 
-export function describeZyloEvents(events: DecodedEvent[], token: TokenInfo = BNB_TOKEN): string[] {
-  return events.map((e) => describeZyloEvent(e, token)).filter((l): l is string => l !== null);
+export function describeZyloEvents(events: DecodedEvent[], tokens: TokenInfo | readonly TokenInfo[] = BNB_TOKEN): string[] {
+  return events.map((e) => describeZyloEvent(e, tokens)).filter((l): l is string => l !== null);
 }

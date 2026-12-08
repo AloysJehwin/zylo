@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { parseEther, type Address } from 'viem';
+import { formatUnits, parseEther, type Address } from 'viem';
 import { ActionPanel } from '../components/ActionPanel.tsx';
 import { Icon, type IconName } from '../components/Icon.tsx';
 import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
@@ -8,17 +8,23 @@ import { Cover, humanLeft, Note } from '../components/ui.tsx';
 import { usePrepare } from '../components/usePrepare.ts';
 import { shellQuote, zyloNetworkFlag } from '../lib/calls.ts';
 import { readEventCount, readEventsOf, requireTarget } from '../lib/data.ts';
-import { formatBnb, formatDateTime, nowSec, plural } from '../lib/format.ts';
-import { useDocumentTitle, useLive, useNow } from '../lib/hooks.tsx';
+import { formatDateTime, formatMoney, nowSec, plural } from '../lib/format.ts';
+import { useDocumentTitle, useLive, useNow, useUsdStablecoins } from '../lib/hooks.tsx';
 import {
+  ANY_USD,
+  BNB_TOKEN,
+  coinList,
   computeSettlesAt,
   detailsDataURI,
   MAX_EVENT_NAME_BYTES,
   MAX_RETURN_FEE_BPS,
+  parseUsd,
   prepareCreateEvent,
   returnsCloseAt,
   settlementPolicy,
+  USD_PRICE,
   validateEventParams,
+  type TokenInfo,
 } from '../lib/sdk.ts';
 import { useSession } from '../lib/session.tsx';
 import { DEFAULT_THEME, THEMES, tintOf, type ThemeId } from '../lib/themes.ts';
@@ -49,7 +55,12 @@ interface Form {
   description: string;
   url: string;
   free: boolean;
+  /** what the price is in: BNB, or US dollars (guests pay with any accepted stablecoin) */
+  currency: 'bnb' | 'usd';
+  /** BNB price */
   price: string;
+  /** US-dollar price */
+  priceUsd: string;
   capacity: string;
   cap: string;
   refund: 'preset' | 'custom';
@@ -88,7 +99,9 @@ function defaultForm(): Form {
     description: '',
     url: '',
     free: false,
+    currency: 'bnb',
     price: '0.01',
+    priceUsd: '5',
     capacity: '100',
     cap: '2',
     refund: 'preset',
@@ -105,6 +118,9 @@ interface Derived {
   salesEnd: number | null;
   returnDeadline: number | null;
   returnFeeBps: number;
+  /** priced in US dollars (never for free events: they stay BNB at 0) */
+  usd: boolean;
+  /** per ticket: wei, or 18-decimal dollars when usd */
   price: bigint | null;
   capacity: number;
   cap: number;
@@ -118,8 +134,15 @@ function derive(f: Form, now: number): Derived {
   const hours = Number(f.refundHours);
   const returnDeadline = f.refund === 'preset' ? (startsAt !== null && Number.isFinite(hours) ? startsAt - Math.round(hours * 3600) : null) : fromLocalInput(f.returnDeadline);
   const returnFeeBps = f.refund === 'preset' ? 0 : Math.round(Number(f.feePct) * 100);
+  const usd = !f.free && f.currency === 'usd';
   let price: bigint | null = 0n;
-  if (!f.free) {
+  if (usd) {
+    try {
+      price = parseUsd(f.priceUsd);
+    } catch {
+      price = null;
+    }
+  } else if (!f.free) {
     try {
       price = /^\d+(\.\d{1,18})?$/.test(f.price.trim()) ? parseEther(f.price.trim()) : null;
     } catch {
@@ -132,6 +155,7 @@ function derive(f: Form, now: number): Derived {
     salesEnd,
     returnDeadline,
     returnFeeBps,
+    usd,
     price,
     capacity: Number(f.capacity),
     cap: Number(f.cap),
@@ -141,7 +165,7 @@ function derive(f: Form, now: number): Derived {
 
 type Field = keyof Form;
 
-function validate(f: Form, d: Derived, now: number): Partial<Record<Field, string>> {
+function validate(f: Form, d: Derived, now: number, coins: readonly TokenInfo[] | undefined): Partial<Record<Field, string>> {
   const e: Partial<Record<Field, string>> = {};
   const nameBytes = new TextEncoder().encode(f.name.trim()).length;
   if (nameBytes === 0) e.name = 'Give the event a name.';
@@ -155,7 +179,11 @@ function validate(f: Form, d: Derived, now: number): Partial<Record<Field, strin
     else if (d.salesEnd <= now) e.salesEnd = 'Sales must close in the future.';
   }
   if (d.salesStart !== null && d.salesEnd !== null && d.salesStart >= d.salesEnd) e.salesStart = 'Sales must open before they close.';
-  if (!f.free && (d.price === null || d.price <= 0n)) e.price = 'Enter a price in BNB, like 0.01, or make the event free.';
+  if (d.usd) {
+    if (coins !== undefined && coins.length === 0) e.price = 'Prices in US dollars are not available on this network. Price the event in BNB.';
+    else if (d.price === null) e.price = 'Enter a price in US dollars, like 5 or 4.50.';
+    else if (d.price <= 0n) e.price = 'A price in US dollars must be above $0. For a free event, switch on Free event.';
+  } else if (!f.free && (d.price === null || d.price <= 0n)) e.price = 'Enter a price in BNB, like 0.01, or make the event free.';
   if (!Number.isInteger(d.capacity) || d.capacity < 1 || d.capacity > 1_000_000) e.capacity = 'Capacity is a whole number of seats, at least 1.';
   if (!Number.isInteger(d.cap) || d.cap < 1 || d.cap > 65_535) e.cap = 'The limit is a whole number, at least 1.';
   else if (Number.isInteger(d.capacity) && d.cap > d.capacity) e.cap = 'The per-guest limit cannot exceed the capacity.';
@@ -184,6 +212,7 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
   const [f, setF] = useState<Form>(defaultForm);
   const [tried, setTried] = useState(false);
   const prep = usePrepare();
+  const coins = useUsdStablecoins();
   const [submittedAt, setSubmittedAt] = useState<number | null>(null);
   const [sdkProblems, setSdkProblems] = useState<string[]>([]);
   const set = <K extends Field>(k: K, v: Form[K]) => {
@@ -192,7 +221,10 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
   };
 
   const d = useMemo(() => derive(f, now), [f, now]);
-  const errors = validate(f, d, now);
+  const errors = validate(f, d, now, coins);
+  // US dollars is offered only where the deployment accepts stablecoins (or it was already picked).
+  const offerUsd = !f.free && ((coins?.length ?? 0) > 0 || f.currency === 'usd');
+  const unit: TokenInfo = d.usd ? USD_PRICE : BNB_TOKEN;
   const shown = tried ? errors : {};
   const policyWindow = d.startsAt !== null && d.returnDeadline !== null ? { startsAt: d.startsAt, returnDeadline: d.returnDeadline } : null;
   const settlesAt = policyWindow ? computeSettlesAt(policyWindow) : null;
@@ -219,6 +251,7 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
       name: f.name.trim(),
       detailsURI: details.uri,
       detailsHash: details.hash,
+      paymentToken: d.usd ? ANY_USD : undefined,
       price: d.price ?? 0n,
       capacity: d.capacity,
       perWalletCap: d.cap,
@@ -245,7 +278,7 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
       'zylo organizer create-event',
       `--name ${shellQuote(f.name.trim())}`,
       `--details-json ${shellQuote(details.json)}`,
-      `--price ${f.free ? '0' : f.price.trim()}`,
+      d.usd && d.price !== null ? `--price ${formatUnits(d.price, 18)} --currency usd` : `--price ${f.free ? '0' : f.price.trim()}`,
       `--capacity ${d.capacity}`,
       `--cap ${d.cap}`,
       `--return-fee-bps ${d.returnFeeBps}`,
@@ -362,11 +395,36 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
               <Toggle label="Free event" checked={f.free} onChange={(v) => set('free', v)} />
               {!f.free && (
                 <span className="inline-flex items-center gap-1.5">
-                  <input id="ev-price" className="input w-24 min-h-0 py-1 text-right tnum" inputMode="decimal" value={f.price} onChange={(e) => set('price', e.target.value)} aria-invalid={Boolean(shown.price)} />
-                  <span className="text-sm text-[var(--t-muted)]">BNB</span>
+                  {d.usd && <span className="text-sm text-[var(--t-muted)]">$</span>}
+                  <input
+                    id="ev-price"
+                    className="input w-24 min-h-0 py-1 text-right tnum"
+                    inputMode="decimal"
+                    value={d.usd ? f.priceUsd : f.price}
+                    onChange={(e) => set(d.usd ? 'priceUsd' : 'price', e.target.value)}
+                    aria-invalid={Boolean(shown.price)}
+                    aria-describedby={offerUsd ? 'ev-currency-hint' : undefined}
+                  />
+                  {!d.usd && <span className="text-sm text-[var(--t-muted)]">BNB</span>}
                 </span>
               )}
             </div>
+            {offerUsd && (
+              <div className="row flex-wrap pl-[3.05rem] text-sm">
+                <div className="min-w-0 flex-1">
+                  <label htmlFor="ev-currency" className="text-[var(--t-muted)]">
+                    Price in
+                  </label>
+                  <p id="ev-currency-hint" className="text-xs text-[var(--t-faint)]">
+                    {d.usd ? (coins && coins.length > 0 ? `Guests pay with ${coinList(coins)}` : 'Guests pay with US-dollar coins') : 'Guests pay in BNB'}
+                  </p>
+                </div>
+                <select id="ev-currency" className="input w-auto min-h-0 py-1 text-sm" value={f.currency} onChange={(e) => set('currency', e.target.value as Form['currency'])}>
+                  <option value="bnb">BNB</option>
+                  <option value="usd">US dollars</option>
+                </select>
+              </div>
+            )}
             {shown.price && <RowError>{shown.price}</RowError>}
             <NumberRow icon="users" label="Capacity" suffix="seats" id="ev-cap" value={f.capacity} onChange={(v) => set('capacity', v)} error={shown.capacity} />
             <NumberRow icon="shield" label="Limit per guest" hint="Per Agent ID, across every channel" suffix="tickets" id="ev-limit" value={f.cap} onChange={(v) => set('cap', v)} error={shown.cap} />
@@ -435,8 +493,13 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
           <Note tone="info" icon="info">
             <p>{settlementPolicy({ price: d.price, returnFeeBps: d.returnFeeBps, returnDeadline: policyWindow.returnDeadline, startsAt: policyWindow.startsAt }, formatDateTime).text}</p>
             <p className="mt-1 text-[var(--t-muted)]">
-              {plural(Number.isInteger(d.capacity) ? d.capacity : 0, 'seat')}, at most {plural(Number.isInteger(d.cap) ? d.cap : 0, 'ticket')} per Agent ID{d.price > 0n ? `, ${formatBnb(d.price)} each` : ', free'}. The policy cannot be changed after publishing.
+              {plural(Number.isInteger(d.capacity) ? d.capacity : 0, 'seat')}, at most {plural(Number.isInteger(d.cap) ? d.cap : 0, 'ticket')} per Agent ID{d.price > 0n ? `, ${formatMoney(d.price, unit)} each` : ', free'}. The policy cannot be changed after publishing.
             </p>
+            {d.usd && d.price > 0n && coins && coins.length > 0 && (
+              <p className="mt-1 text-[var(--t-muted)]">
+                Guests pay with {coinList(coins)}. Returns and refunds go back in the coin they paid with.
+              </p>
+            )}
           </Note>
         )}
 
@@ -628,7 +691,7 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
     >
       {label}
       <span className={`relative inline-block h-5 w-9 rounded-full transition-colors ${checked ? 'bg-[var(--t-accent)]' : 'bg-[var(--t-surface-3)]'}`} aria-hidden="true">
-        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[1.125rem]' : 'translate-x-0.5'}`} />
+        <span className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[1.125rem]' : 'translate-x-0.5'}`} />
       </span>
     </button>
   );

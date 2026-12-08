@@ -15,7 +15,7 @@ for you.
 | Binance Agentic Wallet | Binance App | Your own wallet; Zylo never sees its keys |
 | Agent ID claimed | Binance App | Claim it only inside the Binance App. No website should ask you to sign in to claim one |
 | Developer Mode on | Binance App → Agentic Wallet settings | Needed for contract calls; it switches itself off after 7 days |
-| A little BNB on BNB Smart Chain | send to your Agentic Wallet address (BEP20) | Gas for one booking is well under ₹1 at today's gas price; add the ticket price for paid events |
+| A little BNB on BNB Smart Chain | send to your Agentic Wallet address (BEP20) | Gas for one booking is well under ₹1 at today's gas price. For paid events add the ticket price: in BNB, or for a dollar-priced event in USDT, USDC, USD1 or FDUSD, whichever you hold |
 | `baw` signed in on your computer, *or* an assistant with the Zylo and Binance Agentic Wallet skills | your computer | You type the pairing code into the Binance App yourself. Never paste it to anyone |
 | The Zylo app | the link from the organizer | Opens in any phone browser (Add to Home Screen keeps it one tap away); Android users may also get an APK to install |
 
@@ -58,6 +58,19 @@ your wallet:
 
 The app shows "Waiting for your wallet…" and then your ticket.
 
+**Paying with a stablecoin.** Some events are priced in US dollars, such as "$5". Pick the coin
+you hold under **Pay with**: USDT, USDC, USD1 or FDUSD. The app shows your balance of each.
+$5 means 5 of whichever coin you pick. The first time, there are two steps:
+
+1. **Allow Zylo to take exactly $5 USDT.** This is a standard token approval for exactly the
+   amount of this booking, never more and never "unlimited". Finish it in your wallet like any
+   other step.
+2. **Book.** The app moves on by itself as soon as the approval is on chain.
+
+From the CLI, `zylo book <eventId> --pay-with USDT` runs both steps and asks before each.
+Holding only BNB? Swap to a stablecoin in your own wallet first (for example with the Binance
+Agentic Wallet's swap). Zylo never swaps for you.
+
 What the contract checks every time: that you hold an Agent ID, that sales are open, that
 seats are left, that you're under the per-wallet limit (counted across the app, assistants
 and the CLI), and that you paid the exact price.
@@ -71,9 +84,9 @@ everyone gets 100% back.
 1. On the event, tap **Book with friends**. Add 1–5 friends by wallet address (paste it, or
    scan the address QR on their **Wallet** screen). Zylo never looks wallets up by name.
 2. Set when the invite expires (at most 24 hours, and before sales close), then pay your share
-   the same way as a booking. The room holds everyone's seats.
+   the same way as a booking (for a dollar-priced event, in the stablecoin you pick). The room holds everyone's seats.
 3. Share the invite link (`https://<zylo site>/room/<id>`). Each friend opens it and taps
-   **Join**, paying their own share from their own wallet.
+   **Join**, paying their own share from their own wallet, in whichever accepted coin they hold.
 4. The friend whose join completes the room gets everyone's tickets issued in that transaction.
    They pay a little more gas for it.
 
@@ -96,7 +109,8 @@ zylo tickets --address <your wallet>
 
 - **Return it** before the return window closes (shown on the event; it always closes before
   the event starts). You get the price back minus the organizer's published return fee, and
-  the seat goes to the next person on the waitlist.
+  the seat goes to the next person on the waitlist. Refunds always go back in the coin you
+  paid with.
 
   ```bash
   zylo return <ticketId>
@@ -149,6 +163,8 @@ linked phone), your ticket and that one challenge.
 
 - Zylo never asks for your pairing code, seed phrase, password or API keys, and never sends
   a transaction for you. You confirm every action in your own wallet.
+- Zylo only ever asks you to approve the exact amount of the step you're on. If anything asks
+  you for an "unlimited" token approval, refuse.
 - Zylo never asks you to scan a QR code to connect or log in to your Agentic Wallet. QR codes
   in Zylo only carry addresses, invites and check-in proofs.
 - Zylo tickets can't be transferred. **Anyone selling you a Zylo ticket is scamming you.**

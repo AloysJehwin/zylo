@@ -6,19 +6,26 @@ import { bawPreviewCommand, castSendCommand } from '../chain/actions';
 import { network } from '../config/network';
 import { formatBnb } from '../lib/format';
 import type { DoneAction, HandoffPhase } from '../state/handoff';
-import { color, radius, space } from '../theme/tokens';
+import { color, font, radius, space } from '../theme/tokens';
 import { Glow } from './Screen';
 import { Button, Card, CopyBlock, Icon, IconButton, ListGroup, ListRow, LiveDot, Note, Segmented, Txt } from './ui';
 
 type Way = 'assistant' | 'cli' | 'wallet' | 'dev';
 
 export function HandoffSheet({
-  spec,
+  steps,
+  index,
+  completed,
   phase,
   onClose,
   doneAction,
 }: {
-  spec: ActionSpec | null;
+  /** the action, or its steps in order (approve, then pay) */
+  steps: ActionSpec[];
+  /** the step on screen */
+  index: number;
+  /** steps confirmed on chain */
+  completed: number;
   phase: HandoffPhase;
   onClose(): void;
   doneAction?: DoneAction;
@@ -26,13 +33,17 @@ export function HandoffSheet({
   const insets = useSafeAreaInsets();
   const [way, setWay] = useState<Way>(network.isLocal ? 'dev' : 'assistant');
   const [details, setDetails] = useState(false);
+  const spec = steps[index] ?? null;
+  const multi = steps.length > 1;
 
+  // A new handoff starts on the default tab; moving on to step 2 keeps the guest's tab.
   useEffect(() => {
-    if (spec) {
+    if (steps.length > 0) {
       setWay(network.isLocal ? 'dev' : 'assistant');
       setDetails(false);
     }
-  }, [spec]);
+  }, [steps]);
+  useEffect(() => setDetails(false), [index]);
 
   const ways: { id: Way; label: string }[] = [
     { id: 'assistant', label: 'Assistant' },
@@ -88,8 +99,14 @@ export function HandoffSheet({
               <>
                 <View style={{ gap: 6 }}>
                   <Txt variant="title">{spec.title}</Txt>
-                  <Txt variant="bodyMuted">Nothing has been sent. You finish this from your own wallet; Zylo never signs for you.</Txt>
+                  <Txt variant="bodyMuted">
+                    {multi
+                      ? 'Two steps from your own wallet. Nothing has been sent; Zylo never signs for you.'
+                      : 'Nothing has been sent. You finish this from your own wallet; Zylo never signs for you.'}
+                  </Txt>
                 </View>
+
+                {multi && <StepList steps={steps} index={index} completed={completed} />}
 
                 <ListGroup>
                   {spec.facts.map((f) => (
@@ -150,7 +167,7 @@ export function HandoffSheet({
                     {way === 'cli' && (
                       <View style={{ gap: space.md }}>
                         {spec.cli ? (
-                          <CopyBlock label="On your computer (prepares, previews, asks you to confirm)" text={spec.cli} />
+                          <CopyBlock label={spec.cliLabel ?? 'On your computer (prepares, previews, asks you to confirm)'} text={spec.cli} />
                         ) : (
                           <Txt variant="small">No CLI shortcut for this one: use the baw preview.</Txt>
                         )}
@@ -182,8 +199,16 @@ export function HandoffSheet({
 
                     {way === 'dev' && (
                       <View style={{ gap: space.md }}>
-                        <Txt variant="small">Local anvil accounts are unlocked, so Foundry’s cast can send as this wallet without a key. Run it on the computer running the dev chain.</Txt>
-                        <CopyBlock text={castSendCommand(spec.call, spec.from, network.rpcUrl)} />
+                        <Txt variant="small">
+                          {`Local anvil accounts are unlocked, so Foundry’s cast can send as this wallet without a key. Run ${multi && index < steps.length - 1 ? 'them in order' : 'it'} on the computer running the dev chain.`}
+                        </Txt>
+                        {multi ? (
+                          steps.slice(index).map((s, j) => (
+                            <CopyBlock key={`${index + j}`} label={`${index + j + 1} of ${steps.length} · ${s.title}`} text={castSendCommand(s.call, s.from, network.rpcUrl)} />
+                          ))
+                        ) : (
+                          <CopyBlock text={castSendCommand(spec.call, spec.from, network.rpcUrl)} />
+                        )}
                       </View>
                     )}
 
@@ -219,6 +244,37 @@ export function HandoffSheet({
   );
 }
 
+/** "1 of 2 · Allow Zylo to take $5 USDT", "2 of 2 · Book 2 tickets": done, current, next. */
+function StepList({ steps, index, completed }: { steps: ActionSpec[]; index: number; completed: number }) {
+  return (
+    <View style={styles.steps} accessibilityRole="list">
+      {steps.map((s, i) => {
+        const done = i < completed;
+        const on = !done && i === index;
+        return (
+          <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }} accessibilityLabel={`Step ${i + 1} of ${steps.length}: ${s.title}${done ? ', done' : on ? ', now' : ''}`}>
+            <View style={[styles.stepDot, done && { backgroundColor: color.ok, borderColor: color.ok }, on && { borderColor: color.text }]}>
+              {done ? (
+                <Icon name="check" size={12} color={color.bg} />
+              ) : (
+                <Txt style={{ fontFamily: font.semibold, fontSize: 11, lineHeight: 14, color: on ? color.text : color.textFaint }}>{i + 1}</Txt>
+              )}
+            </View>
+            <Txt variant="small" numberOfLines={1} style={{ flex: 1, color: on ? color.text : done ? color.textMuted : color.textFaint, fontFamily: on ? font.semibold : font.regular }}>
+              {`${i + 1} of ${steps.length} · ${s.title}`}
+            </Txt>
+            {done && (
+              <Txt variant="small" style={{ color: color.ok }}>
+                Done
+              </Txt>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 function Detail({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
   return (
     <View style={{ gap: 2 }}>
@@ -241,6 +297,23 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: color.hairline,
+  },
+  steps: {
+    gap: 12,
+    padding: space.md,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.hairline,
+  },
+  stepDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: color.hairlineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   doneBadge: { width: 72, height: 72, borderRadius: 36, backgroundColor: color.ok, alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,19 +1,22 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
-import { bookAction, declineOfferAction, joinWaitlistAction } from '../../chain/actions';
+import { bookSteps, declineOfferAction, joinWaitlistAction } from '../../chain/actions';
 import { cancelLine, isSettled, NO_REFUNDS, refundLine } from '../../chain/policy';
 import type { EventView } from '../../chain/reads';
 import { Countdown } from '../../components/Countdown';
 import { Cover } from '../../components/Cover';
 import { DateChip } from '../../components/DateChip';
 import { priceText, saleChip } from '../../components/EventCard';
+import { acceptedCoinsLine, PayWithPicker } from '../../components/PayWithPicker';
 import { Screen } from '../../components/Screen';
 import { Button, Card, Chip, EmptyState, ListGroup, ListRow, Loading, Note, SectionTitle, Stepper, Txt } from '../../components/ui';
 import { deployment } from '../../config/network';
-import { formatBnb, formatDateTime, formatSpan, formatLongDate, formatTime, parseId, percent, plural, shortAddress } from '../../lib/format';
+import { formatDateTime, formatSpan, formatLongDate, formatTime, parseId, percent, plural, shortAddress } from '../../lib/format';
+import { money } from '../../lib/money';
 import { useNow } from '../../state/chain';
 import { useHandoff } from '../../state/handoff';
+import { usePayWith } from '../../state/payWith';
 import { useAllowance, useEvent, useOpenRoomOf, useRoomsOf, useRoomsSupported, useTickets, useWaitlist } from '../../state/queries';
 import { useSession } from '../../state/session';
 import { dismissWaitMark, recordWaitState, WAIT_COPY, type WaitMark } from '../../state/waitMemory';
@@ -72,6 +75,12 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
   const s = saleChip(e);
   const settled = isSettled(e);
   const maxQty = Math.max(0, Math.min(a?.remaining ?? 0, e.available));
+  const offerLive = w?.state === 'Offered' && w.offerLive;
+  // What the next booking costs (a waitlist claim is exactly 1 ticket), and the coin that pays it.
+  const buyQty = offerLive ? 1 : qty;
+  const pay = usePayWith(e, wallet, deployment?.booking ?? null, e.price * BigInt(buyQty));
+  const coin = pay.coin;
+  const short = pay.selected?.enough === false;
 
   useEffect(() => {
     if (qty > Math.max(1, maxQty)) setQty(Math.max(1, maxQty));
@@ -88,31 +97,34 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
   }, [wallet, w, a, e.eventId]);
 
   const goTickets = { label: 'See my tickets', onPress: () => router.push('/tickets') };
-  const book = () => wallet && handoff.open(bookAction(e, wallet, qty), { doneAction: goTickets });
-  const claim = () => wallet && handoff.open(bookAction(e, wallet, 1, true), { doneAction: goTickets });
+  const book = () => wallet && coin && handoff.open(bookSteps(e, wallet, qty, false, coin), { doneAction: goTickets });
+  const claim = () => wallet && coin && handoff.open(bookSteps(e, wallet, 1, true, coin), { doneAction: goTickets });
   const joinWait = () => wallet && handoff.open(joinWaitlistAction(e, wallet));
   const decline = () => wallet && handoff.open(declineOfferAction(e, wallet));
 
-  const offerLive = w?.state === 'Offered' && w.offerLive;
   const canAct = session.signedIn && !!wallet;
   const holder = a?.isAgentIdHolder ?? session.agentId;
-  const roomCapable = roomsOk && e.token.native && e.saleState === 'on-sale' && (a?.remaining ?? 0) >= 1 && e.available >= 2;
+  const roomCapable = roomsOk && e.saleState === 'on-sale' && (a?.remaining ?? 0) >= 1 && e.available >= 2;
+  const buying = canAct && (offerLive || (e.saleState === 'on-sale' && maxQty > 0));
+  const coinsLine = e.anyUsd ? acceptedCoinsLine(pay) : null;
+  // A US-dollar event's coins load first: until then the buttons wait (disabled).
+  const notEnough = short && coin ? `Not enough ${coin.symbol}` : null;
 
   // ---------------------------------------------------------------- primary action (footer)
   let footer: ReactNode = null;
   if (!session.signedIn && e.saleState !== 'canceled' && !e.isPast) {
     footer = <Button title={session.wallet ? 'Finish linking to book' : 'Link your phone to book'} icon="smartphone" size="lg" full onPress={() => router.push('/link')} />;
   } else if (canAct && offerLive) {
-    footer = <Button title={`Claim reserved seat · ${priceText(e)}`} size="lg" full onPress={claim} />;
+    footer = <Button title={notEnough ?? `Claim reserved seat · ${priceText(e)}`} size="lg" full disabled={short || !coin} onPress={claim} />;
   } else if (canAct && e.saleState === 'on-sale' && maxQty > 0) {
     const total = e.price * BigInt(qty);
     footer = (
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
         <View style={{ flex: 1 }}>
-          <Txt variant="caps">{plural(qty, 'ticket')}</Txt>
-          <Txt variant="heading">{total === 0n ? 'Free' : formatBnb(total)}</Txt>
+          <Txt variant="caps">{`${plural(qty, 'ticket')}${e.anyUsd && coin ? ` · ${coin.symbol}` : ''}`}</Txt>
+          <Txt variant="heading">{total === 0n ? 'Free' : money(total, e.token)}</Txt>
         </View>
-        <Button title="Book" size="lg" onPress={book} style={{ minWidth: 150 }} />
+        <Button title={notEnough ?? 'Book'} size="lg" disabled={short || !coin} onPress={book} style={{ minWidth: 150 }} />
       </View>
     );
   } else if (canAct && e.saleState === 'sold-out' && w?.state === 'None' && holder && (a?.remaining ?? 0) > 0) {
@@ -142,6 +154,7 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
           <Chip label={s.label} tone={s.tone} />
           {!e.isPast && e.saleState !== 'canceled' && <Chip label={e.available > 0 ? `${e.available} of ${e.capacity} left` : 'No seats left'} />}
         </View>
+        {coinsLine && !(buying && pay.multi) && <Txt variant="small">{coinsLine}</Txt>}
       </View>
 
       {e.description && (
@@ -212,7 +225,7 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
                 </View>
                 {canAct && (
                   <View style={{ flexDirection: 'row', gap: space.sm }}>
-                    <Button title="Claim seat" onPress={claim} style={{ flex: 1 }} />
+                    <Button title="Claim seat" disabled={short || !coin} onPress={claim} style={{ flex: 1 }} />
                     <Button title="Decline" variant="secondary" onPress={decline} style={{ flex: 1 }} />
                   </View>
                 )}
@@ -274,6 +287,12 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
                 <Stepper value={qty} min={1} max={maxQty} onChange={setQty} label="Tickets" />
               </Card>
             )}
+            {buying && <PayWithPicker pay={pay} amount={e.price * BigInt(buyQty)} hint="Priced in US dollars. Pay with the stablecoin you hold." />}
+            {buying && e.anyUsd && !coin && !!pay.error && (
+              <Note tone="bad" title="Couldn’t read the accepted coins">
+                {friendlyError(pay.error)}
+              </Note>
+            )}
             {canAct && roomCapable && openRoom.data == null && (
               <Card style={{ gap: space.md }}>
                 <View style={{ gap: 4 }}>
@@ -295,7 +314,12 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
       <ListGroup>
         <ListRow icon="calendar" label="Starts" value={formatDateTime(e.startsAt)} />
         {e.venue && <ListRow icon="map-pin" label="Where" value={e.venue} />}
-        <ListRow icon="tag" label="Price" value={priceText(e)} detail={e.price > 0n ? 'Paid into escrow on the contract, not to the organizer directly.' : null} />
+        <ListRow
+          icon="tag"
+          label="Price"
+          value={priceText(e)}
+          detail={e.price > 0n ? `${coinsLine ? `${coinsLine}. ` : ''}Paid into escrow on the contract, not to the organizer directly.` : null}
+        />
         <ListRow
           icon="users"
           label="Seats"
@@ -314,7 +338,7 @@ function EventBody({ e, refreshing, onRefresh }: { e: EventView; refreshing: boo
           icon="percent"
           label="Return fee"
           value={e.price === 0n ? 'None (free)' : e.returnFeeBps === 0 ? 'None' : percent(e.returnFeeBps)}
-          detail={e.price > 0n ? `You get ${formatBnb(e.refundOnReturn)} back per returned ticket.` : null}
+          detail={e.price > 0n ? `You get ${money(e.refundOnReturn, e.token)} back per returned ticket${e.anyUsd ? ', in the coin you paid with' : ''}.` : null}
         />
         <ListRow icon="dollar-sign" label="Organizer is paid" value={formatDateTime(e.settlesAt)} detail={settled ? 'The organizer may withdraw the money now.' : 'Until then the money stays in escrow.'} />
         <ListRow icon="alert-triangle" label="If canceled" value={settled ? 'No refund' : '100% back'} tone={settled ? 'warn' : undefined} detail={settled ? NO_REFUNDS : 'Every unused ticket gets a full refund, no fee.'} />

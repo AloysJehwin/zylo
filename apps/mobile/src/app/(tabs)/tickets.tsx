@@ -20,6 +20,11 @@ import { friendlyError } from '../../lib/errors';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral';
 
+/** "Paid $5 in USDT · refunds go back in USDT" for token payments (BNB tickets read as before). */
+function payNote(t: TicketWithEvent): string | null {
+  return !t.paidToken.native && t.price > 0n ? t.paymentNote : null;
+}
+
 function ticketChip(t: TicketWithEvent, e: EventView | undefined, now: number): { label: string; tone: Tone } {
   if (t.status === 'Redeemed') return { label: 'Checked in', tone: 'ok' };
   if (t.status === 'Returned') return { label: 'Returned', tone: 'neutral' };
@@ -221,7 +226,7 @@ export default function TicketsScreen() {
                 <ListRow
                   key={String(t.ticketId)}
                   label={t.eventName || `Event #${t.eventId}`}
-                  detail={`Ticket #${t.ticketId} · ${formatDay(t.startsAt)}`}
+                  detail={[`Ticket #${t.ticketId} · ${formatDay(t.startsAt)}`, payNote(t)].filter(Boolean).join('\n')}
                   right={<Chip label={c.label} tone={c.tone} />}
                   chevron
                   onPress={() => router.push(`/ticket/${t.ticketId}`)}
@@ -251,6 +256,11 @@ function TicketCard({ t, e, now }: { t: TicketWithEvent; e: EventView | undefine
           <Chip label={c.label} tone={c.tone} />
           <Txt variant="small">#{String(t.ticketId)}</Txt>
         </View>
+        {payNote(t) && (
+          <Txt variant="small" numberOfLines={2}>
+            {payNote(t)}
+          </Txt>
+        )}
       </View>
     </Pressable>
   );

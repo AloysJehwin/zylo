@@ -42,7 +42,10 @@ one immutable address. There is no admin setter: the deploy script predicts the 
 pending room seat against a member's cap, and issue tickets for a filled room. Their exact
 shape is an implementation detail. Clients use only the interface below plus booking views.
 
-Rooms support BNB-priced and free events. A token-priced event reverts on `openRoom`.
+Rooms support BNB-priced, free, token-priced and dollar-priced events. For a dollar-priced
+event each member picks their stablecoin (`openRoomWithToken`, `joinRoomWithToken`), approves
+ZyloRooms for exactly their share first, and is refunded in that same coin; see
+[STABLECOINS.md](STABLECOINS.md).
 
 ### Lifecycle
 

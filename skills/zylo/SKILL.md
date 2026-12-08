@@ -4,7 +4,8 @@ description: |
   Use when the user wants to find, book, return or check in to events on Zylo (fair,
   scalping-resistant ticketing on BNB Chain for Binance Agent ID holders) with their Binance
   Agentic Wallet: browse events, check how many tickets they may book, book with an exact
-  price/policy preview, confirm the receipt, list or return tickets, join a waitlist, book
+  price/policy preview (in BNB or, for "$5" events, any accepted USD stablecoin such as USDT
+  or USDC), confirm the receipt, list or return tickets, join a waitlist, book
   together with friends in a room (each pays their own share), link their phone for door
   check-in, sign a venue check-in, sign in to the Zylo organizer console, or (organizers)
   create and manage events. Also: check Agent ID / readiness, sign a Zylo EIP-712 intent,
@@ -45,6 +46,7 @@ Fix any `fail` item before going further, using its `fix` text. Typical ones:
 - Agent ID not claimed → user claims it in the Binance App (Wallet → Agent ID). Only inside
   the Binance App; no website legitimately asks to sign in to claim.
 - no BNB → user sends a small amount of BNB on BNB Smart Chain (BEP20) to their wallet.
+  Every transaction needs a little BNB for gas, also when paying in a stablecoin.
 
 ## 2. Discover → allowance → book → receipt
 
@@ -59,9 +61,10 @@ Fix any `fail` item before going further, using its `fix` text. Typical ones:
    false or `remaining` is 0, explain why and stop. If the waitlist shows a live offer, the user
    can claim it by booking exactly 1 ticket.
 3. Prepare: `zylo book <eventId> --qty <n> --channel claude --from <wallet> --prepare-only
-   [--max-total <budget>]`. Read `preflight`: if `ok` is false, explain the decoded error
-   (e.g. cap reached, sold out → offer the waitlist, no Agent ID) and stop. Never run the
-   wallet preview for a failing pre-flight.
+   [--max-total <budget>] [--pay-with <coin>]`. For a US-dollar event pick the coin first
+   (§2a). Read `preflight`: if `ok` is false, explain the decoded error (e.g. cap reached,
+   sold out → offer the waitlist, no Agent ID) and stop. Never run the wallet preview for a
+   failing pre-flight. If the output has `steps` instead of one call, follow §2a.
 4. Show the user, before anything else: `action`, every `details` line and every `risks` line
    (total price, escrow until settlement, the policy sentence, non-transferable, return
    deadline and refund, cancellation refund, cap, public chain). Never hide or soften a term.
@@ -72,6 +75,31 @@ Fix any `fail` item before going further, using its `fix` text. Typical ones:
    tell the user to approve in the Binance App; do not report success.
 8. `zylo receipt <txHash> --json`: report success **only** when status is `success`; show the
    decoded summary (ticket ids, amount paid, channel) and the explorer link.
+
+## 2a. Paying with a stablecoin ("$5" events)
+
+Some events are priced in **US dollars** (`price` "$5", `paymentToken` `0x…555344`): each guest
+pays with one of the USD stablecoins the deployment accepts (on BNB Smart Chain: USDT, USDC,
+USD1, FDUSD; all 18 decimals, so $5 is exactly 5 units of whichever coin). No swaps, no price
+oracle. Other events take one coin only (BNB, or one ERC-20); `--pay-with` is then optional.
+
+1. Pick a coin: `zylo stablecoins --wallet <wallet> --json` shows each accepted coin, the
+   wallet's balance and its current allowance to ZyloBooking / ZyloRooms. **Ask the user**
+   which coin to pay with; do not choose for them. If no coin covers the total, say so: the
+   user can top up or swap in their own wallet (for example `baw market-order swap`), never
+   through Zylo.
+2. Prepare with the coin: `zylo book <eventId> --qty <n> --pay-with USDT --channel claude
+   --from <wallet> --prepare-only`. `--max-total` is in the paying coin (`10` = $10).
+3. If the wallet's allowance does not already cover the total, the output has **`steps`**:
+   step 1 is `approve` (lets ZyloBooking take **exactly** the total, never more; it moves no
+   money by itself), step 2 is `book`. Step 2's pre-flight shows `awaitsApproval` until step 1
+   confirms; that is expected, any other pre-flight failure is not.
+4. Each step is its own transaction: for step 1 run `steps[0].bawPreview.command`, show its
+   `action` and `risks`, the wallet's parsedTx/simulation/risks, get an explicit "yes" for
+   **this** step, execute, and `zylo receipt <txHash>` until `success`. Then prepare again
+   (same command) and do the same for the booking. Never combine the two confirmations.
+5. Returns, cancellation refunds and room refunds go back in the coin the ticket or share was
+   paid with (`zylo tickets` shows `paidToken` and `paymentNote`).
 
 ## 3. Tickets, returns, refunds, waitlist
 
@@ -93,7 +121,7 @@ Fix any `fail` item before going further, using its `fix` text. Typical ones:
 
 ## 4. Rooms: book together, each friend pays their own share
 
-A room holds 2–6 seats of one BNB-priced or free event. The host opens it and pays only their
+A room holds 2–6 seats of one event (BNB, a single ERC-20, US dollars or free). The host opens it and pays only their
 own share; each invited friend joins and pays from **their own** Agent ID wallet. When the last
 friend joins, every member gets a ticket at once. If the room does not fill before it expires
 (at most 24 h, never after sales close), anyone may dissolve it and everyone who paid claims a
@@ -105,6 +133,9 @@ full refund. Nobody pays for anyone else, and you never promise that a room will
   → explicit yes → execute → `zylo receipt` flow of §2. The receipt shows the room id; then
   `zylo room show <roomId> --json` gives the `zylo://room/<id>` link and invite text for the
   user to share themselves.
+- US-dollar rooms: each member (host included) picks their own stablecoin with `--pay-with`
+  on `room open` / `room join`. A needed approve (spender **ZyloRooms**, exactly one share)
+  comes back as step 1 of `steps`, exactly as in §2a. Refunds go back in each member's coin.
 - Friend: `zylo room show <room> --address <wallet> --json` (`actions`, `waitingFor`,
   countdown), then `zylo room join <room> --from <wallet> --prepare-only` → same flow. The
   join that completes the room issues all the tickets (it costs a little more gas).
@@ -184,11 +215,13 @@ organizer, or door scanner for an event). `zylo signin --verify '<zylo-signin:..
 
 `zylo organizer status <wallet>`; `zylo organizer create-event --name ... --price <BNB>
 --capacity <n> --cap <n> --starts-at +30d [--return-fee-bps ...] --from <wallet>
---prepare-only`. The policy is immutable once created: show every field and the risks and get
+--prepare-only`. `--currency usd --price 5` prices it in US dollars: guests then pay with any
+accepted stablecoin (`zylo stablecoins`); a dollar price must be above $0. The policy is immutable once created: show every field and the risks and get
 an explicit yes. Also `organizer events | grant-scanner | pause | cancel | withdraw`, all
 `--prepare-only` first. Proceeds stay in escrow until `settlesAt` (max(returns close + 1 s,
 start − 24 h)); `withdraw` before then is refused, and a cancellation before then refunds
-every active ticket in full. Organizer approval (`zylo admin approve-organizer`) is a
+every active ticket in full. Proceeds are kept per coin: `organizer withdraw <eventId>` takes
+every coin, `--token USDT` just one. Organizer approval (`zylo admin approve-organizer`) is a
 disclosed manual review by the registry owner, not KYB.
 
 ## 9. Generic contract call / EIP-712 intent (non-booking Zylo apps)
@@ -202,7 +235,9 @@ disclosed manual review by the registry owner, not KYB.
 ## MCP tools (if the Zylo MCP server is connected)
 
 Same flows with typed tools: `listEvents`, `getEvent` (includes `settlesAt` and the policy
-sentence), `getAvailability`, `getBookingAllowance`, `prepareBookTicket`,
+sentence), `getAvailability`, `getBookingAllowance`, `list_payment_options` (the coins an
+event takes, the amount, and for a wallet its balance, allowance and `needsApproval`; `use:
+"room"` for room shares), `prepareBookTicket`,
 `getBookingReceipt`, `listTickets`, `prepareReturnTicket`, `prepareJoinWaitlist`,
 `getWaitlistStatus`, `prepareCheckIn`, `verifyTicket`, `prepareRedeemTicket` (both take
 `zylo-checkin:` and `zylo-keycheckin:` proofs), `prepareCreateEvent`, `getOrganizerStatus`,
@@ -210,12 +245,19 @@ sentence), `getAvailability`, `getBookingAllowance`, `prepareBookTicket`,
 `prepareDissolveRoom`, `prepareClaimRoomRefund`, `prepareLinkDevice`, `prepareUnlinkDevice`.
 They never sign or send: each `prepare*` result carries the summary, risks, pre-flight and
 the exact baw preview arguments; you still run baw with the user's explicit confirmation.
+`prepareBookTicket`, `prepareOpenRoom` and `prepareJoinRoom` take `payWith` (symbol or
+address; required for US-dollar events) and `prepareCreateEvent` takes `currency: "usd"`. A
+result of kind `prepared-steps` lists the exact-amount approve first: preview, confirm,
+execute and check the receipt of each step in order, as in §2a.
 Console sign-in has no MCP tool: use `zylo signin` (§7).
 
 ## Rules
 
 - Never execute or sign without the user's explicit confirmation of the exact preview.
 - Never send a call whose pre-flight failed, and never exceed a budget the user gave.
+- Approve only the exact amount a prepared step shows, only to the Zylo contract it names
+  (ZyloBooking or ZyloRooms). Never an unlimited approval, never another spender.
+- Let the user pick the paying coin. Swaps happen only in the user's own wallet, never via Zylo.
 - Never ask for, display or store private keys, seed phrases, session tokens or pairing codes.
 - Never invent contract addresses. Use only addresses from `zylo deployments` or the user.
 - Never look up other people's wallets by `.ai` name (prohibited for this hackathon). Room

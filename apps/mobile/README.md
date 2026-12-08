@@ -9,7 +9,7 @@ The organizer console lives in `apps/web`. This app has no organizer features.
 - **No accounts, no server.** Your wallet address is your identity. The phone reads the public chain directly through `@zylo/sdk/browser`.
 - **The app never signs a transaction.** Every write follows the same three steps:
   1. **Prepare:** the SDK builds the call, simulates it from your wallet (pre-flight), and lists the price, terms and risks.
-  2. **Hand off:** the handoff sheet shows the same action four ways:
+  2. **Hand off:** the handoff sheet shows the same action four ways. A stablecoin payment that needs an approval first shows two numbered steps and moves on to step 2 by itself once the approval lands:
      - a prompt for your assistant (Share / Copy);
      - the exact `zylo …` CLI command;
      - the `baw contract-call preview` arguments;
@@ -34,13 +34,13 @@ The organizer console lives in `apps/web`. This app has no organizer features.
 | Route | What it does |
 |---|---|
 | `/` (Discover) | Events from the chain, upcoming first (soonest start on top), then past events. Pull to refresh. |
-| `/event/[id]` | Every policy field, including "Full refund until X, organizer is paid at Y". Also on this screen:<br>• Your Agent ID and allowance: "1 seat held in your room · you can book N more".<br>• Book with a quantity.<br>• Book with friends.<br>• Join the waitlist.<br>• Claim or decline a waitlist offer, with a countdown.<br>• "You're no longer on the waitlist" when the wallet was skipped. |
+| `/event/[id]` | Every policy field, including "Full refund until X, organizer is paid at Y". Also on this screen:<br>• For events priced in US dollars, a **Pay with** picker (USDT, USDC, USD1, FDUSD) with your balance of each; when your allowance is short the handoff has two steps, "1 of 2 · Allow Zylo to take $5 USDT" (exact amount) then "2 of 2 · Book".<br>• Your Agent ID and allowance: "1 seat held in your room · you can book N more".<br>• Book with a quantity.<br>• Book with friends.<br>• Join the waitlist.<br>• Claim or decline a waitlist offer, with a countdown.<br>• "You're no longer on the waitlist" when the wallet was skipped. |
 | `/link` | Link this phone (sign in): wallet, Agent ID status, phone key, approval handoff. |
 | `/tickets` | Upcoming tickets, a door shortcut for tickets starting within 12 h, waitlist entries with live offers, rooms, past tickets. |
-| `/ticket/[id]` | Ticket stub. Returning shows what you get back, the fee and when returns close before the button. Claim a 100% refund if the event was canceled. |
+| `/ticket/[id]` | Ticket stub, with the coin it was paid in ("Paid $5 in USDC · refunds go back in USDC"). Returning shows what you get back, the fee and when returns close before the button. Claim a 100% refund if the event was canceled. |
 | `/checkin` | Scan the door's `zylo-challenge:` code. The phone signs an EIP-712 `KeyCheckIn` with its key and shows the `zylo-keycheckin:` proof as a large QR code: valid for up to 10 minutes and usable once. It switches to "You're in" when the ticket is redeemed. If the phone isn't linked, it explains how to link, with a "show ticket from your wallet" fallback. |
 | `/rooms` | Paste or scan a room invite (`https://<host>/room/<id>` or `zylo://room/<id>`). Your open and past rooms. |
-| `/room/new?eventId=` | Book with 1–5 friends (paste or scan their addresses, Agent ID checked), set an expiry, pay your share. |
+| `/room/new?eventId=` | Book with 1–5 friends (paste or scan their addresses, Agent ID checked), set an expiry, pay your share (for a dollar-priced event, in the coin you pick). |
 | `/room/[id]` | Status, countdown, members, invite link and share, join, leave, dissolve, and claim a refund. "All or nothing: everyone gets a ticket when the last friend joins; otherwise everyone gets 100% back." |
 | `/profile` | Wallet, link status, phone key (local and on chain, expiry), unlink, revoke another phone's key, remove the wallet from this phone, network info. |
 | `/wallet` | An address-only QR code, so friends can add you to a room. |

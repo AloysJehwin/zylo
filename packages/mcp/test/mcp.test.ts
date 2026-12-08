@@ -17,6 +17,7 @@ const EXPECTED_TOOLS = [
   'getEvent',
   'getAvailability',
   'getBookingAllowance',
+  'list_payment_options',
   'prepareBookTicket',
   'getBookingReceipt',
   'listTickets',
@@ -113,6 +114,21 @@ describe('zylo MCP server (stdio)', () => {
     expect(instructions).toMatch(/NEVER sign or send/);
     expect(instructions).toMatch(/explicit "yes"/);
     expect(instructions).toMatch(/untrusted/);
+    expect(instructions).toMatch(/payWith/);
+    expect(instructions).toMatch(/exact-amount approve/);
+  });
+
+  it('offers payWith on the paying tools and validates it', async () => {
+    const { tools } = await client.listTools();
+    for (const name of ['prepareBookTicket', 'prepareOpenRoom', 'prepareJoinRoom']) {
+      const t = tools.find((x) => x.name === name);
+      expect(Object.keys(t?.inputSchema.properties ?? {})).toContain('payWith');
+    }
+    const create = tools.find((x) => x.name === 'prepareCreateEvent');
+    expect(Object.keys(create?.inputSchema.properties ?? {})).toContain('currency');
+    const wallet = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+    expect(await callExpectingError('prepareBookTicket', { eventId: 1, wallet, payWith: 'USDT; rm -rf /' })).toMatch(/symbol|address|invalid/i);
+    expect(await callExpectingError('list_payment_options', { eventId: 1, use: 'swap' })).toMatch(/invalid|expected/i);
   });
 
   it('rejects a malformed check-in proof as a tool error', async () => {

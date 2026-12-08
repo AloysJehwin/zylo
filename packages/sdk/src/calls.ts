@@ -77,3 +77,15 @@ export function bawPreviewArgs(call: PreparedCall, from: Address): string[] {
 export function bawPreviewCommand(call: PreparedCall, from: Address): string {
   return ['baw', ...bawPreviewArgs(call, from), '--json'].join(' ');
 }
+
+/** POSIX single-quote a value for a copyable shell command. */
+function shellQuote(v: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Local anvil only: the same call from an unlocked dev account with Foundry's `cast send`. */
+export function castSendCommand(call: PreparedCall, from: Address, rpcUrl: string): string {
+  const parts = ['cast', 'send', call.to, call.data, '--from', getAddress(from), '--unlocked', '--rpc-url', shellQuote(rpcUrl)];
+  if (call.value > 0n) parts.push('--value', call.value.toString());
+  return parts.join(' ');
+}

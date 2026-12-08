@@ -33,7 +33,7 @@ contract ZyloBookingCancelTest is ZyloBookingBase {
 
         uint256 aliceBefore = alice.balance;
         vm.expectEmit(address(booking));
-        emit ZyloBooking.TicketRefunded(id, 1, alice, PRICE);
+        emit ZyloBooking.TicketRefunded(id, 1, alice, PRICE, NATIVE);
         vm.prank(alice);
         assertEq(booking.claimRefund(1), PRICE, "full price, no fee");
         assertEq(alice.balance, aliceBefore + PRICE);
@@ -179,7 +179,7 @@ contract ZyloBookingCancelTest is ZyloBookingBase {
         assertEq(booking.withdrawable(id), 3 * PRICE);
         uint256 before = organizer.balance;
         vm.expectEmit(address(booking));
-        emit ZyloBooking.ProceedsWithdrawn(id, organizer, 3 * PRICE);
+        emit ZyloBooking.ProceedsWithdrawn(id, organizer, NATIVE, 3 * PRICE);
         vm.prank(organizer);
         assertEq(booking.withdrawProceeds(id), 3 * PRICE);
         assertEq(organizer.balance, before + 3 * PRICE);

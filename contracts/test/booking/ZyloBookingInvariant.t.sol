@@ -10,19 +10,24 @@ import {MockERC20} from "../../src/mocks/MockERC20.sol";
 
 /// @dev Drives ZyloBooking through random but *legitimate* user journeys: book (any channel,
 ///      offers included), return, join/decline/expire waitlist offers, check in (signed or
-///      presented), cancel, refund, withdraw, and time passing. Every action is only attempted
+///      presented), cancel, refund, withdraw (all coins or one), and time passing. ANY_USD
+///      events are paid in a random stablecoin, and single-coin events sometimes go through
+///      bookWithToken instead of book. Every action is only attempted
 ///      when its preconditions hold, and the suite runs with fail-on-revert, so a legitimate
 ///      action that reverts (e.g. an unreachable refund) fails the campaign.
 contract BookingHandler is Test {
     ZyloBooking internal immutable booking;
     MockERC20 internal immutable usd;
     address internal immutable organizer;
+    address internal constant ANY_USD = 0x0000000000000000000000000000000000555344;
 
+    MockERC20[] internal stablecoins;
     address[] internal actors;
     uint256[] internal keys;
     uint256[] internal eventIds;
     uint256 internal nonce = 1;
     uint256 internal cancelAttempts;
+    uint256 internal withdrawAttempts;
 
     mapping(bytes32 action => uint256 count) public calls;
 
@@ -32,9 +37,13 @@ contract BookingHandler is Test {
         address organizer_,
         address[] memory actors_,
         uint256[] memory keys_,
-        uint256[] memory eventIds_
+        uint256[] memory eventIds_,
+        MockERC20[] memory stablecoins_
     ) {
         booking = booking_;
+        for (uint256 i; i < stablecoins_.length; ++i) {
+            stablecoins.push(stablecoins_[i]);
+        }
         usd = usd_;
         organizer = organizer_;
         actors = actors_;
@@ -60,7 +69,7 @@ contract BookingHandler is Test {
             if (available == 0) return;
             if (qty > available) qty = available;
         }
-        _pay(a, id, e, qty, bytes32(uint256(channelSeed % 3)));
+        _pay(a, id, e, qty, bytes32(uint256(channelSeed % 3)), channelSeed);
         ++calls["book"];
     }
 
@@ -104,7 +113,7 @@ contract BookingHandler is Test {
         bool canClaim = !e.canceled && block.timestamp >= e.salesStart && block.timestamp <= e.salesEnd
             && booking.heldBy(id, a) < e.perWalletCap;
         if (choice % 3 != 0 && canClaim) {
-            _pay(a, id, e, 1, bytes32("offer"));
+            _pay(a, id, e, 1, bytes32("offer"), uint256(keccak256(abi.encode(seed, choice))));
             ++calls["book:offer"];
         } else {
             vm.prank(a);
@@ -163,12 +172,26 @@ contract BookingHandler is Test {
         ++calls["refund"];
     }
 
-    function withdraw(uint256 eventSeed) external {
+    function withdraw(uint256 eventSeed, uint256 coinSeed) external {
         uint256 id = eventIds[eventSeed % eventIds.length];
         if (booking.withdrawable(id) == 0) return;
-        vm.prank(organizer);
-        booking.withdrawProceeds(id);
-        ++calls["withdraw"];
+        // Alternate (a counter, so the fuzzer cannot starve either path) between withdrawing
+        // every coin at once and one coin that has something to withdraw.
+        if (++withdrawAttempts % 2 == 0) {
+            vm.prank(organizer);
+            booking.withdrawProceeds(id);
+            ++calls["withdraw"];
+            return;
+        }
+        address[] memory coins = booking.paymentTokensOf(id);
+        for (uint256 k; k < coins.length; ++k) {
+            address coin = coins[(coinSeed + k) % coins.length];
+            if (booking.withdrawableIn(id, coin) == 0) continue;
+            vm.prank(organizer);
+            booking.withdrawProceedsIn(id, coin);
+            ++calls["withdraw:coin"];
+            return;
+        }
     }
 
     function warp(uint256 secondsSeed) external {
@@ -178,21 +201,30 @@ contract BookingHandler is Test {
 
     // ------------------------------------------------------------ helpers
 
-    function _pay(address a, uint256 id, ZyloBooking.EventInfo memory e, uint256 qty, bytes32 channel)
-        internal
-    {
+    function _pay(
+        address a,
+        uint256 id,
+        ZyloBooking.EventInfo memory e,
+        uint256 qty,
+        bytes32 channel,
+        uint256 coinSeed
+    ) internal {
         uint256 total = uint256(e.price) * qty;
         if (e.paymentToken == address(0)) {
             vm.deal(a, a.balance + total);
             vm.prank(a);
-            booking.book{value: total}(id, qty, channel);
-        } else {
-            usd.mint(a, total);
-            vm.startPrank(a);
-            usd.approve(address(booking), total);
-            booking.book(id, qty, channel);
-            vm.stopPrank();
+            if (coinSeed % 2 == 0) booking.book{value: total}(id, qty, channel);
+            else booking.bookWithToken{value: total}(id, qty, channel, address(0));
+            return;
         }
+        bool anyUsd = e.paymentToken == ANY_USD;
+        MockERC20 coin = anyUsd ? stablecoins[coinSeed % stablecoins.length] : usd;
+        coin.mint(a, total);
+        vm.startPrank(a);
+        coin.approve(address(booking), total);
+        if (anyUsd || coinSeed % 2 == 1) booking.bookWithToken(id, qty, channel, address(coin));
+        else booking.book(id, qty, channel);
+        vm.stopPrank();
     }
 
     function _findOffer(uint256 seed) internal view returns (address a, uint256 id, uint64 exp, bool found) {
@@ -285,7 +317,22 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
         p.startsAt = uint64(block.timestamp + 72 hours);
         events_.push(_create(p));
 
-        handler = new BookingHandler(booking, usd, organizer, actors, keys, events_);
+        // Priced in dollars, paid in usdt or usdc; 2.5 % fee, 30 min offers.
+        p.paymentToken = ANY_USD;
+        p.price = USD_PRICE;
+        p.capacity = 5;
+        p.perWalletCap = 2;
+        p.returnFeeBps = 250;
+        p.offerWindow = 30 minutes;
+        p.salesEnd = uint64(block.timestamp + 30 hours);
+        p.returnDeadline = uint64(block.timestamp + 40 hours);
+        p.startsAt = uint64(block.timestamp + 66 hours);
+        events_.push(_create(p));
+
+        MockERC20[] memory coins = new MockERC20[](2);
+        coins[0] = usdt;
+        coins[1] = usdc;
+        handler = new BookingHandler(booking, usd, organizer, actors, keys, events_, coins);
 
         bytes4[] memory selectors = new bytes4[](9);
         selectors[0] = BookingHandler.book.selector;
@@ -301,22 +348,26 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
         targetContract(address(handler));
     }
 
-    /// @dev sum(per-event escrow) == totalReserved[token] == token balance: every unit the
-    ///      contract holds is attributed to exactly one event, and nothing else.
+    /// @dev For every coin, sum over events of escrowOf(event, coin) == totalReserved[coin] ==
+    ///      the contract's balance: every unit held is attributed to exactly one (event, coin),
+    ///      and nothing else. Each event's escrow is the sum of its per-coin escrow.
     function invariant_escrowMatchesReservesAndBalances() public view {
-        uint256 nativeEscrow;
-        uint256 usdEscrow;
-        for (uint256 i; i < events_.length; ++i) {
-            ZyloBooking.EventInfo memory e = booking.getEvent(events_[i]);
-            if (e.paymentToken == NATIVE) nativeEscrow += e.escrow;
-            else usdEscrow += e.escrow;
+        address[4] memory coins = [NATIVE, address(usd), address(usdt), address(usdc)];
+        for (uint256 c; c < coins.length; ++c) {
+            uint256 sum;
+            for (uint256 i; i < events_.length; ++i) {
+                sum += booking.escrowOf(events_[i], coins[c]);
+            }
+            uint256 bal = coins[c] == NATIVE
+                ? address(booking).balance
+                : MockERC20(coins[c]).balanceOf(address(booking));
+            assertEq(sum, booking.totalReserved(coins[c]), "sum escrowOf == totalReserved");
+            assertGe(bal, booking.totalReserved(coins[c]), "solvency");
+            assertEq(bal, booking.totalReserved(coins[c]), "no stray funds");
         }
-        assertEq(nativeEscrow, booking.totalReserved(NATIVE), "native escrow");
-        assertEq(usdEscrow, booking.totalReserved(address(usd)), "usd escrow");
-        assertGe(address(booking).balance, booking.totalReserved(NATIVE), "native solvency");
-        assertGe(usd.balanceOf(address(booking)), booking.totalReserved(address(usd)), "usd solvency");
-        assertEq(address(booking).balance, booking.totalReserved(NATIVE), "no stray native");
-        assertEq(usd.balanceOf(address(booking)), booking.totalReserved(address(usd)), "no stray usd");
+        for (uint256 i; i < events_.length; ++i) {
+            _assertCoinBooks(events_[i]);
+        }
     }
 
     /// @dev Seats, caps and status counters agree with each other and with the tickets.
@@ -346,9 +397,18 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
 
             uint256[] memory all = booking.eventTickets(id, 0, type(uint256).max);
             uint256[5] memory byStatus;
+            address[] memory coins = booking.paymentTokensOf(id);
+            uint256[] memory activeByCoin = new uint256[](coins.length);
             for (uint256 k; k < all.length; ++k) {
                 (ZyloBooking.Ticket memory t, address holder) = booking.getTicket(all[k]);
                 ++byStatus[uint8(t.status)];
+                address coin = booking.ticketPaymentToken(all[k]);
+                assertTrue(booking.acceptsPaymentToken(id, coin), "ticket paid in an accepted coin");
+                if (t.status == ZyloBooking.TicketStatus.Active) {
+                    for (uint256 c; c < coins.length; ++c) {
+                        if (coins[c] == coin) ++activeByCoin[c];
+                    }
+                }
                 bool live = t.status == ZyloBooking.TicketStatus.Active
                     || t.status == ZyloBooking.TicketStatus.Redeemed;
                 assertEq(holder, live ? t.buyer : address(0), "live tickets stay with the buyer");
@@ -357,6 +417,9 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
             assertEq(byStatus[uint8(ZyloBooking.TicketStatus.Active)], e.active, "active count");
             assertEq(byStatus[uint8(ZyloBooking.TicketStatus.Redeemed)], e.redeemed, "redeemed count");
             assertEq(byStatus[uint8(ZyloBooking.TicketStatus.Returned)], e.returned, "returned count");
+            for (uint256 c; c < coins.length; ++c) {
+                assertEq(booking.activeOf(id, coins[c]), activeByCoin[c], "activeOf matches tickets");
+            }
         }
     }
 
@@ -389,7 +452,7 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
 
     function afterInvariant() external {
         // Surface coverage when run with -vv; no assertions here.
-        string[12] memory names = [
+        string[13] memory names = [
             "book",
             "book:offer",
             "return",
@@ -401,6 +464,7 @@ contract ZyloBookingInvariantTest is ZyloBookingBase {
             "cancel",
             "refund",
             "withdraw",
+            "withdraw:coin",
             "warp"
         ];
         for (uint256 i; i < names.length; ++i) {

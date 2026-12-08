@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 import type { EventView } from '../chain/reads';
-import { formatBnb, formatDay, formatTime } from '../lib/format';
+import { formatDay, formatTime } from '../lib/format';
+import { priceOf } from '../lib/money';
 import { color, radius, space } from '../theme/tokens';
 import { Cover } from './Cover';
 import { DateChip } from './DateChip';
@@ -26,8 +27,9 @@ export function saleChip(e: EventView): { label: string; tone: 'ok' | 'warn' | '
   }
 }
 
+/** "Free", "0.01 BNB", "$5" (US dollars, any accepted stablecoin), "5 CAKE". */
 export function priceText(e: EventView): string {
-  return e.price === 0n ? 'Free' : e.token.native ? formatBnb(e.price) : e.priceFormatted;
+  return priceOf(e);
 }
 
 export function EventCard({ e, featured }: { e: EventView; featured?: boolean }) {

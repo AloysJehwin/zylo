@@ -1,10 +1,13 @@
 /** Rooms (group bookings where everyone pays their own share): open, join, leave, dissolve, claim, show, list. */
 import { getAddress, isAddress, type Address } from 'viem';
 import {
+  BNB_TOKEN,
   canDissolve,
   formatAmount,
+  formatPayment,
   getEvent,
   getRoom,
+  resolveTokenInfo,
   listRooms,
   parseRoomLink,
   prepareClaimRoomRefund,
@@ -20,7 +23,9 @@ import {
   roomsAddressOf,
   validateRoomOpen,
   type Room,
+  type TokenInfo,
 } from '@zylo/sdk';
+import { approveSteps, choosePayment } from './booking.ts';
 import { bookingContext, clean, fmtTime, parseId, parseIntOption, printJson, program, resolveAddress, table, type BookingContext } from './context.ts';
 import { parseTime } from './organizer.ts';
 import { printCode } from './qr.ts';
@@ -39,10 +44,19 @@ function roomJson(r: Room, extra: Record<string, unknown> = {}) {
   return { ...r, countdown: roomCountdown(r, r.now).text, ...extra };
 }
 
-function memberLine(r: Room, m: Room['members'][number]): string {
+/** The coin each member paid with (one read per distinct coin). */
+async function memberCoins(ctx: BookingContext, r: Room): Promise<Map<string, TokenInfo>> {
+  const out = new Map<string, TokenInfo>();
+  const coins = [...new Set(r.members.filter((m) => m.state !== 'Invited' && m.state !== 'None').map((m) => m.token))];
+  await Promise.all(coins.map(async (c) => out.set(c, await resolveTokenInfo(ctx.client, ctx.t.booking, c))));
+  return out;
+}
+
+function memberLine(r: Room, m: Room['members'][number], coins: Map<string, TokenInfo>): string {
   const role = m.isHost ? 'host' : 'friend';
   const state = m.state === 'Joined' ? (r.status === 'Filled' ? 'ticket issued' : 'paid') : m.state === 'Invited' ? 'has not joined yet' : m.state.toLowerCase();
-  return `${m.address}  ${role.padEnd(6)} ${state}`;
+  const coin = m.state === 'Joined' || m.state === 'Refunded' ? coins.get(m.token) : undefined;
+  return `${m.address}  ${role.padEnd(6)} ${state}${coin && r.pricePerSeat > 0n ? ` (${coin.symbol})` : ''}`;
 }
 
 // ------------------------------------------------------------------------------------- room
@@ -54,12 +68,15 @@ writeOptions(
     .description('Open a room (2-6 seats) for an event and pay your own share; friends join with their own Agent ID wallets')
     .requiredOption('--with <addresses>', 'comma-separated wallet addresses of the friends to invite (1-5)')
     .option('--expires <time>', 'when an unfilled room can be dissolved: +2h, unix seconds or ISO (default and max: 24 h, never after sales close)')
-    .option('--channel <label>', 'booking channel label', 'cli'),
+    .option('--channel <label>', 'booking channel label', 'cli')
+    .option('--pay-with <coin>', 'coin that pays your share, symbol or address (required for US-dollar events: USDT, USDC, ...)'),
   'host wallet (default: the signed-in Agentic Wallet)',
-).action(async (id: string, o: { with: string; expires?: string; channel: string; from?: string; prepareOnly?: boolean; json?: boolean }) => {
+).action(async (id: string, o: { with: string; expires?: string; channel: string; payWith?: string; from?: string; prepareOnly?: boolean; json?: boolean }) => {
   const ctx = await roomsContext();
   await runWrite(ctx, o, async (from) => {
     const e = await getEvent(ctx.client, ctx.t.booking, parseId(id, 'eventId'));
+    const { coin } = await choosePayment(ctx.client, ctx.t.booking, e, o.payWith, `zylo room open ${e.eventId}`);
+    const token = e.anyUsd ? coin : undefined;
     const friendsRaw = o.with.split(',').map((s) => s.trim()).filter(Boolean);
     const expiresAt = o.expires ? parseTime(o.expires, e.now) : undefined;
     const problems = validateRoomOpen({ host: from, friends: friendsRaw, nowSeconds: e.now, salesEnd: e.salesEnd, paymentToken: e.paymentToken, ...(expiresAt ? { expiresAt } : {}) });
@@ -67,34 +84,48 @@ writeOptions(
     const friends = friendsRaw.filter((f) => isAddress(f, { strict: false })).map((f) => getAddress(f));
     const size = friends.length + 1;
     const effectiveExpiry = expiresAt ?? Math.min(e.now + 24 * 3600, e.salesEnd);
+    const before = await approveSteps(ctx.client, ctx.t, {
+      wallet: from,
+      coin,
+      spender: ctx.rooms,
+      amount: e.price,
+      purpose: `for your share of a room for "${clean(e.name, 96)}" (event #${e.eventId})`,
+    });
     return {
-      call: prepareOpenRoom(ctx.t, { event: e, friends, channel: o.channel, ...(expiresAt ? { expiresAt } : {}) }),
+      call: prepareOpenRoom(ctx.t, { event: e, friends, channel: o.channel, ...(expiresAt ? { expiresAt } : {}), ...(token ? { token } : {}) }),
+      kind: 'open-room',
+      before,
       details: [
         `Event #${e.eventId} "${clean(e.name, 96)}" · ${e.available} of ${e.capacity} seats available · cap ${e.perWalletCap} per wallet`,
         `Room of ${size}: you (host) + ${friends.join(', ')}`,
-        `Each pays ${e.price === 0n ? 'nothing (free event)' : formatAmount(e.price, e.token)}; the room holds ${size} seats until ${fmtTime(effectiveExpiry)}`,
+        `Each pays ${e.price === 0n ? 'nothing (free event)' : e.anyUsd ? `${formatAmount(e.price, e.token)} in any accepted stablecoin; you pay ${formatPayment(e.price, coin)}` : formatAmount(e.price, coin)}; the room holds ${size} seats until ${fmtTime(effectiveExpiry)}`,
+        ...(before.length ? [`Two steps: 1) approve exactly ${formatAmount(e.price, coin)} to ZyloRooms, 2) open the room`] : []),
       ],
-      risks: roomRisks(e, { role: 'host', size, expiresAt: effectiveExpiry }),
-      token: e.token,
-      extra: { eventId: e.eventId, friends, size, expiresAt: effectiveExpiry },
+      risks: roomRisks(e, { role: 'host', size, expiresAt: effectiveExpiry, token: coin }),
+      token: [coin, e.token],
+      extra: { eventId: e.eventId, friends, size, expiresAt: effectiveExpiry, payWith: coin },
       after: async (rc) => {
         const roomId = roomIdFromEvents(rc.events);
         if (roomId === null) return [];
         const r = await getRoom(ctx.client, ctx.rooms, roomId);
-        return [`Room #${roomId} · ${r.link}`, `Invite: ${roomInviteText(r, e.name)}`, `Status: zylo room show ${roomId}`];
+        return [`Room #${roomId} · ${r.link}`, `Invite: ${roomInviteText(r, e.name, e.token)}`, `Status: zylo room show ${roomId}`];
       },
     };
   });
 });
 
 writeOptions(
-  room.command('join <room>').description('Join a room you were invited to and pay your own share (room id or zylo://room/<id>)'),
+  room
+    .command('join <room>')
+    .description('Join a room you were invited to and pay your own share (room id or zylo://room/<id>)')
+    .option('--pay-with <coin>', 'coin that pays your share, symbol or address (required for US-dollar rooms: USDT, USDC, ...)'),
   'your wallet (default: the signed-in Agentic Wallet)',
-).action(async (ref: string, o: { from?: string; prepareOnly?: boolean; json?: boolean }) => {
+).action(async (ref: string, o: { payWith?: string; from?: string; prepareOnly?: boolean; json?: boolean }) => {
   const ctx = await roomsContext();
   await runWrite(ctx, o, async (from) => {
     const r = await getRoom(ctx.client, ctx.rooms, parseRoomLink(ref));
     const e = await getEvent(ctx.client, ctx.t.booking, r.eventId);
+    const { coin } = await choosePayment(ctx.client, ctx.t.booking, e, o.payWith, `zylo room join ${r.roomId}`);
     const me = r.members.find((m) => m.address === from);
     const warnings: string[] = [];
     if (r.status !== 'Open') warnings.push(`the room is ${r.status.toLowerCase()}`);
@@ -103,15 +134,26 @@ writeOptions(
     else if (me.state !== 'Invited') warnings.push(`you are already ${me.state.toLowerCase()} in this room`);
     if (warnings.length && !o.prepareOnly) throw new Error(`Cannot join room #${r.roomId} — nothing sent:\n  - ${warnings.join('\n  - ')}`);
     const fills = r.joined + 1 === r.size;
+    const before = await approveSteps(ctx.client, ctx.t, {
+      wallet: from,
+      coin,
+      spender: ctx.rooms,
+      amount: r.pricePerSeat,
+      purpose: `for your share of room #${r.roomId} (event #${e.eventId})`,
+    });
     return {
-      call: prepareJoinRoom(ctx.t, { ...r, eventName: e.name }),
+      call: prepareJoinRoom(ctx.t, { ...r, eventName: e.name }, r.anyUsd ? coin : undefined),
+      kind: 'join-room',
+      before,
       details: [
         `Room #${r.roomId} for event #${e.eventId} "${clean(e.name, 96)}" · host ${r.host}`,
+        `Your share: ${r.pricePerSeat === 0n ? 'free' : formatPayment(r.pricePerSeat, coin)}`,
         `${r.joined}/${r.size} paid · ${roomCountdown(r, r.now).text}${fills ? ' · your join FILLS the room and issues every ticket' : ''}`,
+        ...(before.length ? [`Two steps: 1) approve exactly ${formatAmount(r.pricePerSeat, coin)} to ZyloRooms, 2) join`] : []),
         ...warnings.map((w) => `Warning: ${w}`),
       ],
-      risks: roomRisks(e, { role: 'friend', size: r.size, expiresAt: r.expiresAt }),
-      token: e.token,
+      risks: roomRisks(e, { role: 'friend', size: r.size, expiresAt: r.expiresAt, token: coin }),
+      token: [coin, e.token],
       after: async () => {
         const after = await getRoom(ctx.client, ctx.rooms, r.roomId);
         return after.status === 'Filled'
@@ -130,7 +172,8 @@ writeOptions(
   await runWrite(ctx, o, async (from) => {
     const r = await getRoom(ctx.client, ctx.rooms, parseRoomLink(ref));
     const me = r.members.find((m) => m.address === from);
-    const refund = r.pricePerSeat === 0n ? 'nothing to refund (free event)' : formatAmount(r.pricePerSeat);
+    const coin = me ? await resolveTokenInfo(ctx.client, ctx.t.booking, me.token) : BNB_TOKEN;
+    const refund = r.pricePerSeat === 0n ? 'nothing to refund (free event)' : formatPayment(r.pricePerSeat, coin);
     return {
       call: prepareLeaveRoom(ctx.t, r.roomId, { refund }),
       details: [
@@ -141,6 +184,7 @@ writeOptions(
         `Refund: ${refund}, sent back in the same transaction; your pending seat stops counting against your cap.`,
         'You stay invited: you may rejoin while the room is open. The room cannot fill until you do (or the host dissolves it).',
       ],
+      token: coin,
     };
   });
 });
@@ -175,11 +219,13 @@ writeOptions(
   await runWrite(ctx, o, async (from) => {
     const r = await getRoom(ctx.client, ctx.rooms, parseRoomLink(ref));
     const me = r.members.find((m) => m.address === from);
-    const amount = formatAmount(r.pricePerSeat);
+    const coin = me ? await resolveTokenInfo(ctx.client, ctx.t.booking, me.token) : BNB_TOKEN;
+    const amount = formatPayment(r.pricePerSeat, coin);
     return {
       call: prepareClaimRoomRefund(ctx.t, r.roomId, { amount }),
       details: [`Room #${r.roomId} (${r.status}) · you: ${me ? me.state.toLowerCase() : 'not a member'} · refund ${amount}`],
-      risks: ['Sends your full share back to your wallet; each member claims once.'],
+      risks: [`Sends your full share back to your wallet in ${coin.symbol}, the coin you paid with; each member claims once.`],
+      token: coin,
     };
   });
 });
@@ -196,13 +242,23 @@ room
     const e = await getEvent(ctx.client, ctx.t.booking, r.eventId, { now: r.now });
     const wallet = o.address ? getAddress(o.address) : null;
     const actions = wallet ? roomActions(r, wallet, r.status === 'Open' ? await canDissolve(ctx.client, ctx.rooms, r.roomId, wallet) : false) : null;
-    if (o.json) return printJson(roomJson(r, { eventName: clean(e.name, 96), ...(actions ? { wallet, actions } : {}) }));
+    const coins = await memberCoins(ctx, r);
+    if (o.json) {
+      return printJson(
+        roomJson(r, {
+          eventName: clean(e.name, 96),
+          price: r.pricePerSeat === 0n ? 'free' : formatAmount(r.pricePerSeat, e.token),
+          memberCoins: Object.fromEntries(r.members.map((m) => [m.address, coins.get(m.token)?.symbol ?? null])),
+          ...(actions ? { wallet, actions } : {}),
+        }),
+      );
+    }
     console.log(`Room #${r.roomId}  ${r.status.toUpperCase()}  ·  event #${e.eventId} "${clean(e.name, 96)}"`);
-    console.log(`  Seats         ${r.joined}/${r.size} paid · ${r.pricePerSeat === 0n ? 'free' : `${formatAmount(r.pricePerSeat, e.token)} each`}`);
+    console.log(`  Seats         ${r.joined}/${r.size} paid · ${r.pricePerSeat === 0n ? 'free' : `${formatAmount(r.pricePerSeat, e.token)} each${r.anyUsd ? ' (any accepted USD stablecoin: --pay-with)' : ''}`}`);
     console.log(`  Expires       ${fmtTime(r.expiresAt)} (${roomCountdown(r, r.now).text})`);
     if (r.firstTicketId) console.log(`  Tickets       #${r.firstTicketId}-#${r.firstTicketId + BigInt(r.size) - 1n}`);
     console.log('  Members');
-    for (const m of r.members) console.log(`    ${memberLine(r, m)}`);
+    for (const m of r.members) console.log(`    ${memberLine(r, m, coins)}`);
     if (r.status === 'Open') console.log(`  Waiting for   ${r.waitingFor.length ? r.waitingFor.join(', ') : 'nobody'}`);
     if (r.expired) console.log('  !             expired: anyone may dissolve it; then everyone who paid claims a refund');
     if (actions) console.log(`  You can       ${actions.length ? actions.join(', ') : 'nothing right now'}`);

@@ -11,6 +11,7 @@ import {
   agentIdProbeAbi,
   assertDevModeActive,
   BawError,
+  BNB_TOKEN,
   bawPreviewCommand,
   bawRead,
   bawSignMessageArg,
@@ -19,6 +20,7 @@ import {
   describeRegistry,
   executeContractCall,
   explainError,
+  getUsdStablecoins,
   isAgentIdHolder,
   loadDeployment,
   normalizeAndVerify,
@@ -205,7 +207,10 @@ program
     const r = await waitForZyloReceipt(publicClientFor(cfg), hash as Hex);
     if (o.json || !loadDeployment(cfg.chain.id)?.booking) return printJson({ ...r, explorer: txUrl(cfg, hash) });
     console.log(`${hash}  ${txUrl(cfg, hash) ?? ''}`);
-    await printReceipt(bookingContext(), r);
+    const ctx = bookingContext();
+    // logs name their coin; the deployment's stablecoins give symbols on chains without well-known ones
+    const coins = await getUsdStablecoins(ctx.client, ctx.t.booking).catch(() => []);
+    await printReceipt(ctx, r, { token: [BNB_TOKEN, ...coins] });
   });
 
 program.parseAsync().catch((e: unknown) => {

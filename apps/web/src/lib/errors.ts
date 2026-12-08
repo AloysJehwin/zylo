@@ -12,16 +12,18 @@ export interface Explained {
  * Console wording for the few errors where the SDK's CLI-oriented message lacks the next step.
  * Everything else uses the SDK's decoder and messages unchanged.
  */
-const CONSOLE_HINTS: Record<string, (args: readonly unknown[]) => string> = {
+const CONSOLE_HINTS: Record<string, (args: readonly unknown[]) => string | null> = {
   NotScanner: ([e, a]) => `${String(a)} is not a door scanner for event #${String(e)}. The organizer can add it under the event's Door staff tab.`,
   NothingToWithdraw: ([e]) =>
     `Nothing to withdraw for event #${String(e)} yet. Proceeds unlock at the payout time shown on the event (after returns close, at most 24 hours before the start).`,
   NotApprovedOrganizer: ([a]) => `${String(a)} is not an approved organizer in the OperatorRegistry, so it cannot publish events or withdraw.`,
   NotOrganizer: ([e, a]) => `${String(a)} is not the organizer of event #${String(e)}. Sign in with the wallet that published it.`,
+  InvalidEventParams: ([f]) =>
+    Number(f) === 9 ? 'A price in US dollars must be above $0, and this network must accept at least one coin like USDT. Make the event free or price it in BNB instead.' : null,
 };
 
 export function messageFor(name: string, args: readonly unknown[], fallback: string): string {
-  return CONSOLE_HINTS[name]?.(args) ?? fallback;
+  return CONSOLE_HINTS[name]?.(args) || fallback;
 }
 
 function rejected(err: unknown): boolean {

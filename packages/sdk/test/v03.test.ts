@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { decodeFunctionData, parseEther, parseSignature, recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { zyloBookingAbi, zyloRoomsAbi } from '../src/generated/abis.ts';
-import { computeSettlesAt, MAX_EARLY_SETTLEMENT_SECONDS, settlementPolicy, type BookingTarget } from '../src/booking.ts';
+import { computeSettlesAt, MAX_EARLY_SETTLEMENT_SECONDS, NATIVE_TOKEN, settlementPolicy, type BookingTarget } from '../src/booking.ts';
+import { ANY_USD, knownStablecoinInfo } from '../src/stablecoins.ts';
 import { encodeCheckInProof } from '../src/checkin.ts';
 import {
   checkInKeyFromEntropy,
@@ -107,7 +108,8 @@ describe('rooms helpers', () => {
     expect(validateRoomOpen({ ...base, friends: [HOLDER.address] }).join()).toMatch(/yourself/);
     expect(validateRoomOpen({ ...base, friends: ['alice.ai'] }).join()).toMatch(/never looks wallets up by name/);
     expect(validateRoomOpen({ ...base, friends: [FRIEND], expiresAt: NOW + 2 * 86_400 }).join()).toMatch(/no later than/);
-    expect(validateRoomOpen({ ...base, friends: [FRIEND], paymentToken: FRIEND }).join()).toMatch(/BNB-priced and free/);
+    // rooms take any coin the event takes (BNB, its ERC-20, or a stablecoin for US-dollar events)
+    expect(validateRoomOpen({ ...base, friends: [FRIEND], paymentToken: FRIEND })).toEqual([]);
     expect(defaultRoomExpiry(NOW, NOW + 3600)).toBe(NOW + 3600);
   });
   it('prepares every room call with the exact value', () => {
@@ -131,18 +133,24 @@ describe('rooms helpers', () => {
       expect(decodeFunctionData({ abi: zyloRoomsAbi, data: c.data }).functionName).toBe(fn);
     }
     expect(() => prepareOpenRoom({ ...t, rooms: null }, { event, friends: [FRIEND], channel: 'cli' })).toThrow(/no ZyloRooms/);
-    expect(() => prepareOpenRoom(t, { event: { ...event, paymentToken: FRIEND }, friends: [FRIEND], channel: 'cli' })).toThrow(/BNB-priced/);
+    // a single-ERC-20 event: openRoom without value (the share is pulled after an exact approve)
+    const erc20 = prepareOpenRoom(t, { event: { ...event, paymentToken: FRIEND }, friends: [FRIEND], channel: 'cli' });
+    expect(erc20.value).toBe(0n);
+    expect(decodeFunctionData({ abi: zyloRoomsAbi, data: erc20.data }).functionName).toBe('openRoom');
+    expect(() => prepareOpenRoom(t, { event: { ...event, paymentToken: ANY_USD }, friends: [FRIEND], channel: 'cli' })).toThrow(/Pick which stablecoin/);
+    expect(() => prepareJoinRoom(t, { roomId: 3n, pricePerSeat: 5n * 10n ** 18n, eventId: 4n, paymentToken: ANY_USD })).toThrow(/Pick which stablecoin/);
   });
   it('derives per-wallet actions and risks', () => {
     const room: Room = {
       roomId: 3n, eventId: 4n, host: HOLDER.address, expiresAt: NOW + 3600, size: 2, joined: 1, status: 'Open',
       channel: '0x00', channelLabel: 'claude', firstTicketId: null, pricePerSeat: parseEther('0.002'),
-      members: [{ address: HOLDER.address, state: 'Joined', isHost: true }, { address: FRIEND, state: 'Invited', isHost: false }],
+      paymentToken: NATIVE_TOKEN, anyUsd: false,
+      members: [{ address: HOLDER.address, state: 'Joined', isHost: true, token: NATIVE_TOKEN }, { address: FRIEND, state: 'Invited', isHost: false, token: NATIVE_TOKEN }],
       waitingFor: [FRIEND], expired: false, secondsLeft: 3600, now: NOW, link: 'zylo://room/3',
     };
     expect(roomActions(room, FRIEND)).toEqual(['join']);
     expect(roomActions(room, HOLDER.address)).toEqual(['dissolve']);
-    expect(roomActions({ ...room, members: [room.members[0]!, { address: FRIEND, state: 'Joined', isHost: false }] }, FRIEND)).toEqual(['leave']);
+    expect(roomActions({ ...room, members: [room.members[0]!, { address: FRIEND, state: 'Joined', isHost: false, token: NATIVE_TOKEN }] }, FRIEND)).toEqual(['leave']);
     expect(roomActions({ ...room, status: 'Dissolved' }, HOLDER.address)).toEqual(['claim-refund']);
     const risks = roomRisks(
       { price: room.pricePerSeat, returnFeeBps: 0, returnDeadline: NOW + 86_400, startsAt: NOW + 2 * 86_400, salesEnd: NOW + 86_400, perWalletCap: 2 },
@@ -152,6 +160,24 @@ describe('rooms helpers', () => {
     expect(risks).toMatch(/full refund/);
     expect(risks).not.toMatch(/staking|earn|passive income/i);
     expect(roomInviteText(room, 'Demo match')).toMatch(/zylo:\/\/room\/3 .*zylo room join 3/);
+    expect(roomInviteText(room, 'Demo match')).toMatch(/0\.002 BNB each/);
+    // US-dollar rooms: each member picks a stablecoin; risks name the approve and the refund coin
+    const usdRoom = { ...room, pricePerSeat: 5n * 10n ** 18n, paymentToken: ANY_USD, anyUsd: true };
+    expect(roomInviteText(usdRoom, 'Demo match')).toMatch(/\$5 each, in any accepted USD stablecoin/);
+    const usdt = knownStablecoinInfo('0x55d398326f99059fF775485246999027B3197955', 56)!;
+    const usdRisks = roomRisks(
+      { price: usdRoom.pricePerSeat, paymentToken: ANY_USD, returnFeeBps: 0, returnDeadline: NOW + 86_400, startsAt: NOW + 2 * 86_400, salesEnd: NOW + 86_400, perWalletCap: 2 },
+      { role: 'friend', size: 2, expiresAt: room.expiresAt, token: usdt },
+    ).join(' ');
+    expect(usdRisks).toMatch(/\$5 in USDT/);
+    expect(usdRisks).toMatch(/Approve exactly \$5 USDT to ZyloRooms/);
+    expect(usdRisks).toMatch(/never unlimited/);
+    expect(usdRisks).toMatch(/comes back in USDT/);
+    const unpicked = roomRisks(
+      { price: usdRoom.pricePerSeat, paymentToken: ANY_USD, returnFeeBps: 0, returnDeadline: NOW + 86_400, startsAt: NOW + 2 * 86_400, salesEnd: NOW + 86_400, perWalletCap: 2 },
+      { role: 'host', size: 2, expiresAt: room.expiresAt },
+    ).join(' ');
+    expect(unpicked).toMatch(/each member picks which accepted stablecoin/);
   });
 });
 

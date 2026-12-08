@@ -2,9 +2,13 @@
  * The one way the app completes a write: prepare and simulate it, hand it to the user's own
  * wallet (their assistant, the zylo CLI, `baw`, or `cast` on the local dev chain), then watch
  * the chain until the result shows up. The app never signs or sends a transaction.
+ *
+ * A write can take steps (an exact-amount approve, then the payment). Each step is handed off on
+ * its own; when one lands on chain the sheet moves on to the next by itself. An approve the
+ * allowance already covers is skipped.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { simulateCall } from '@zylo/sdk/browser';
+import { failsOnlyForAllowance, simulateCall, type PreflightResult } from '@zylo/sdk/browser';
 import { publicClient } from '../chain/client';
 import type { ActionSpec, DoneResult } from '../chain/actions';
 import { HandoffSheet } from '../components/HandoffSheet';
@@ -30,72 +34,150 @@ interface OpenOptions {
 }
 
 interface HandoffApi {
-  open(spec: ActionSpec, opts?: OpenOptions): void;
+  /** One action, or steps in order (e.g. approve, then book). */
+  open(steps: ActionSpec | ActionSpec[], opts?: OpenOptions): void;
   close(): void;
 }
+
+type Poll = () => Promise<DoneResult | null>;
 
 const Ctx = createContext<HandoffApi>({ open: () => undefined, close: () => undefined });
 
 export function HandoffProvider({ children }: { children: ReactNode }) {
   const { version, bump } = useChain();
-  const [spec, setSpec] = useState<ActionSpec | null>(null);
+  const [steps, setSteps] = useState<ActionSpec[]>([]);
+  const [index, setIndex] = useState(0);
+  const [completed, setCompleted] = useState(0);
   const [phase, setPhase] = useState<HandoffPhase>({ kind: 'checking' });
   const opts = useRef<OpenOptions>({});
-  const poll = useRef<(() => Promise<DoneResult | null>) | null>(null);
+  const stepsRef = useRef<ActionSpec[]>([]);
+  const polls = useRef<(Poll | null)[]>([]);
+  const current = useRef(0);
+  const live = useRef(false);
   const session = useRef(0);
   const polling = useRef(false);
 
-  const open = useCallback((s: ActionSpec, o: OpenOptions = {}) => {
-    const id = ++session.current;
-    opts.current = o;
-    poll.current = null;
-    setSpec(s);
-    setPhase({ kind: 'checking' });
-    (async () => {
-      const [sim, watcher] = await Promise.all([
-        simulateCall(publicClient, s.call, s.from),
-        s.watch().catch(() => null),
+  const reject = useCallback((res: PreflightResult) => {
+    haptic.warning();
+    setPhase({ kind: 'rejected', name: res.error?.name ?? 'Rejected', message: res.error?.message ?? 'The contract would reject this call.' });
+  }, []);
+
+  /**
+   * Simulate step k from the wallet. Before a later step, simulate the last one too: it may only
+   * fail for the missing allowance (step 1 fixes that), anything else is said now, before the
+   * guest approves anything.
+   */
+  const enter = useCallback(
+    async (id: number, k: number) => {
+      const list = stepsRef.current;
+      const step = list[k];
+      if (!step) return;
+      live.current = false;
+      current.current = k;
+      setIndex(k);
+      setPhase({ kind: 'checking' });
+      const last = list.length - 1;
+      const [sim, final] = await Promise.all([
+        simulateCall(publicClient, step.call, step.from),
+        k < last ? simulateCall(publicClient, list[last]!.call, list[last]!.from) : Promise.resolve(null),
       ]);
       if (id !== session.current) return;
-      if (!sim.ok) {
-        haptic.warning();
-        setPhase({ kind: 'rejected', name: sim.error?.name ?? 'Rejected', message: sim.error?.message ?? 'The contract would reject this call.' });
-        return;
+      if (!sim.ok) return reject(sim);
+      if (final && !final.ok && !failsOnlyForAllowance(final)) {
+        current.current = last;
+        setIndex(last);
+        return reject(final);
       }
-      poll.current = watcher;
+      live.current = true;
       setPhase({ kind: 'ready' });
-    })().catch((e: unknown) => {
-      if (id === session.current) setPhase({ kind: 'rejected', name: 'Error', message: friendlyError(e) });
-    });
-  }, []);
+    },
+    [reject],
+  );
+
+  const open = useCallback(
+    (s: ActionSpec | ActionSpec[], o: OpenOptions = {}) => {
+      const list = Array.isArray(s) ? s : [s];
+      if (list.length === 0) return;
+      const id = ++session.current;
+      opts.current = o;
+      polls.current = [];
+      live.current = false;
+      stepsRef.current = list;
+      setSteps(list);
+      setIndex(0);
+      setCompleted(0);
+      setPhase({ kind: 'checking' });
+      (async () => {
+        const watchers = await Promise.all(list.map((x) => x.watch().catch(() => null)));
+        if (id !== session.current) return;
+        // An approve the allowance already covers needs no handoff: start at the next step.
+        let start = 0;
+        while (start < list.length - 1 && list[start]!.kind === 'approve') {
+          const covered = await watchers[start]?.().catch(() => null);
+          if (!covered) break;
+          start++;
+        }
+        if (id !== session.current) return;
+        stepsRef.current = list.slice(start);
+        polls.current = watchers.slice(start);
+        setSteps(stepsRef.current);
+        await enter(id, 0);
+      })().catch((e: unknown) => {
+        if (id === session.current) setPhase({ kind: 'rejected', name: 'Error', message: friendlyError(e) });
+      });
+    },
+    [enter],
+  );
 
   const close = useCallback(() => {
     session.current++;
-    poll.current = null;
-    setSpec(null);
+    live.current = false;
+    polls.current = [];
+    stepsRef.current = [];
+    setSteps([]);
   }, []);
 
+  const finish = useCallback(
+    (result: DoneResult) => {
+      live.current = false;
+      haptic.success();
+      setCompleted(stepsRef.current.length);
+      setPhase({ kind: 'done', result });
+      invalidate('');
+      bump();
+      opts.current.onDone?.(result);
+    },
+    [bump],
+  );
+
   const check = useCallback(async () => {
-    const p = poll.current;
+    if (!live.current || polling.current) return;
     const id = session.current;
-    if (!p || polling.current) return;
+    const k = current.current;
+    const last = stepsRef.current.length - 1;
+    const p = polls.current[k];
+    if (!p) return;
     polling.current = true;
     try {
-      const result = await p();
-      if (result && id === session.current && poll.current === p) {
-        poll.current = null;
-        haptic.success();
-        setPhase({ kind: 'done', result });
-        invalidate('');
-        bump();
-        opts.current.onDone?.(result);
+      // The last step can land before the app notices an earlier one (the CLI sends them back to back).
+      const lastPoll = k < last ? polls.current[last] : null;
+      const done = lastPoll ? await lastPoll().catch(() => null) : null;
+      if (done) {
+        if (id === session.current) finish(done);
+        return;
       }
+      const result = await p();
+      if (!result || id !== session.current || current.current !== k || !live.current) return;
+      if (k === last) return finish(result);
+      haptic.success();
+      setCompleted(k + 1);
+      await enter(id, k + 1);
     } catch {
       /* RPC hiccup: try again on the next block */
     } finally {
       polling.current = false;
     }
-  }, [bump]);
+  }, [enter, finish]);
 
   // Re-check on every new block, and on a timer in case the RPC is slow to report blocks.
   useEffect(() => {
@@ -110,7 +192,7 @@ export function HandoffProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{ open, close }}>
       {children}
-      <HandoffSheet spec={spec} phase={phase} onClose={close} doneAction={opts.current.doneAction} />
+      <HandoffSheet steps={steps} index={index} completed={completed} phase={phase} onClose={close} doneAction={opts.current.doneAction} />
     </Ctx.Provider>
   );
 }

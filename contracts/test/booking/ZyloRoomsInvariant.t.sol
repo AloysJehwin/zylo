@@ -6,11 +6,14 @@ import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {ZyloRoomsBase} from "./ZyloRoomsBase.t.sol";
 import {ZyloBooking} from "../../src/booking/ZyloBooking.sol";
 import {ZyloRooms} from "../../src/booking/ZyloRooms.sol";
+import {MockERC20} from "../../src/mocks/MockERC20.sol";
 
 /// @dev Drives rooms and direct bookings against each other on the same events: open, join,
 ///      leave, dissolve (every trigger), claim, book (offers included), return, waitlist,
-///      cancel, refund, withdraw, time passing. Each action is attempted only when it is
-///      legitimate, and the suite fails on any revert.
+///      cancel, refund, withdraw, time passing. ANY_USD events are paid in a random stablecoin
+///      (members of one room mix coins), BNB rooms sometimes go through the *WithToken entry
+///      points. Each action is attempted only when it is legitimate, and the suite fails on
+///      any revert.
 contract RoomsHandler is Test {
     ZyloBooking internal immutable booking;
     ZyloRooms internal immutable rooms;
@@ -20,11 +23,13 @@ contract RoomsHandler is Test {
     uint256[] internal eventIds;
     uint256 internal cancelAttempts;
     uint256 internal pauseAttempts;
+    address internal constant ANY_USD = 0x0000000000000000000000000000000000555344;
+    MockERC20[] internal stablecoins;
 
-    // Ghost ledger of BNB flowing through ZyloRooms.
-    uint256 public ghostDeposited;
-    uint256 public ghostRefunded;
-    uint256 public ghostFilled;
+    // Ghost ledger of each coin flowing through ZyloRooms (address(0) = BNB).
+    mapping(address coin => uint256) public ghostDeposited;
+    mapping(address coin => uint256) public ghostRefunded;
+    mapping(address coin => uint256) public ghostFilled;
 
     mapping(bytes32 action => uint256 count) public calls;
 
@@ -33,10 +38,14 @@ contract RoomsHandler is Test {
         ZyloRooms rooms_,
         address organizer_,
         address[] memory actors_,
-        uint256[] memory eventIds_
+        uint256[] memory eventIds_,
+        MockERC20[] memory stablecoins_
     ) {
         booking = booking_;
         rooms = rooms_;
+        for (uint256 i; i < stablecoins_.length; ++i) {
+            stablecoins.push(stablecoins_[i]);
+        }
         organizer = organizer_;
         actors = actors_;
         eventIds = eventIds_;
@@ -76,10 +85,22 @@ contract RoomsHandler is Test {
             expiresAt = uint64(bound(expSeed, block.timestamp + 1, maxExpiry));
         }
 
-        vm.deal(host, host.balance + e.price);
-        vm.prank(host);
-        rooms.openRoom{value: e.price}(id, friends, expiresAt, bytes32(uint256(size)));
-        ghostDeposited += e.price;
+        bytes32 channel = bytes32(uint256(size));
+        address coin = _coin(e.paymentToken, friendSeed);
+        if (coin == address(0)) {
+            vm.deal(host, host.balance + e.price);
+            vm.prank(host);
+            if (expSeed % 3 == 0) {
+                rooms.openRoomWithToken{value: e.price}(id, friends, expiresAt, channel, coin);
+            } else {
+                rooms.openRoom{value: e.price}(id, friends, expiresAt, channel);
+            }
+        } else {
+            _fund(host, coin, e.price, address(rooms));
+            vm.prank(host);
+            rooms.openRoomWithToken(id, friends, expiresAt, channel, coin);
+        }
+        ghostDeposited[coin] += e.price;
         ++calls["open"];
     }
 
@@ -87,13 +108,23 @@ contract RoomsHandler is Test {
         (uint256 roomId, ZyloRooms.RoomInfo memory r, address m) = _findJoinable(roomSeed, memberSeed);
         if (roomId == 0) return;
 
-        vm.deal(m, m.balance + r.pricePerSeat);
-        vm.prank(m);
-        rooms.joinRoom{value: r.pricePerSeat}(roomId);
-        ghostDeposited += r.pricePerSeat;
+        address coin = _coin(r.paymentToken, roomSeed ^ memberSeed);
+        if (coin == address(0)) {
+            vm.deal(m, m.balance + r.pricePerSeat);
+            vm.prank(m);
+            if (memberSeed % 3 == 0) rooms.joinRoomWithToken{value: r.pricePerSeat}(roomId, coin);
+            else rooms.joinRoom{value: r.pricePerSeat}(roomId);
+        } else {
+            _fund(m, coin, r.pricePerSeat, address(rooms));
+            vm.prank(m);
+            rooms.joinRoomWithToken(roomId, coin);
+        }
+        ghostDeposited[coin] += r.pricePerSeat;
         if (r.joined + 1 == r.size) {
-            ghostFilled += r.pricePerSeat * r.size;
-            ++calls["join:fill"];
+            for (uint256 i; i < r.size; ++i) {
+                ghostFilled[r.members[i] == m ? coin : r.tokens[i]] += r.pricePerSeat;
+            }
+            ++calls[coin == address(0) ? bytes32("join:fill") : bytes32("join:fill:usd")];
         } else {
             ++calls["join"];
         }
@@ -106,8 +137,9 @@ contract RoomsHandler is Test {
         if (roomId == 0) return;
         (address m, bool found) = _memberIn(r, memberSeed, ZyloRooms.MemberState.Joined);
         if (!found || m == r.host) return;
+        address coin = rooms.memberToken(roomId, m);
         vm.prank(m);
-        ghostRefunded += rooms.leaveRoom(roomId);
+        ghostRefunded[coin] += rooms.leaveRoom(roomId);
         ++calls["leave"];
     }
 
@@ -135,8 +167,9 @@ contract RoomsHandler is Test {
             if (found) roomId = candidate;
         }
         if (roomId == 0) return;
+        address coin = rooms.memberToken(roomId, m);
         vm.prank(m);
-        ghostRefunded += rooms.claimRoomRefund(roomId);
+        ghostRefunded[coin] += rooms.claimRoomRefund(roomId);
         ++calls["claimRoom"];
     }
 
@@ -158,10 +191,7 @@ contract RoomsHandler is Test {
             if (available == 0) return;
             if (qty > available) qty = available;
         }
-        uint256 total = uint256(e.price) * qty;
-        vm.deal(a, a.balance + total);
-        vm.prank(a);
-        booking.book{value: total}(id, qty, bytes32("direct"));
+        _bookPaying(a, id, e, qty, bytes32("direct"), qtySeed);
         ++calls["book"];
     }
 
@@ -203,9 +233,7 @@ contract RoomsHandler is Test {
             }
             ZyloBooking.EventInfo memory e = booking.getEvent(id);
             if (choice % 3 != 0 && booking.isOnSale(id) && booking.heldBy(id, a) < e.perWalletCap) {
-                vm.deal(a, a.balance + e.price);
-                vm.prank(a);
-                booking.book{value: e.price}(id, 1, bytes32("offer"));
+                _bookPaying(a, id, e, 1, bytes32("offer"), seed);
                 ++calls["offer:book"];
             } else {
                 vm.prank(a);
@@ -259,6 +287,38 @@ contract RoomsHandler is Test {
     }
 
     // ------------------------------------------------------------ helpers
+
+    /// @dev The coin a payer uses: the event's own, or a random stablecoin for ANY_USD.
+    function _coin(address eventToken, uint256 seed) internal view returns (address) {
+        return eventToken == ANY_USD ? address(stablecoins[seed % stablecoins.length]) : eventToken;
+    }
+
+    function _fund(address who, address coin, uint256 amount, address spender) internal {
+        MockERC20(coin).mint(who, amount);
+        vm.prank(who);
+        MockERC20(coin).approve(spender, amount);
+    }
+
+    function _bookPaying(
+        address a,
+        uint256 id,
+        ZyloBooking.EventInfo memory e,
+        uint256 qty,
+        bytes32 channel,
+        uint256 seed
+    ) internal {
+        uint256 total = uint256(e.price) * qty;
+        address coin = _coin(e.paymentToken, seed);
+        if (coin == address(0)) {
+            vm.deal(a, a.balance + total);
+            vm.prank(a);
+            booking.book{value: total}(id, qty, channel);
+            return;
+        }
+        _fund(a, coin, total, address(booking));
+        vm.prank(a);
+        booking.bookWithToken(id, qty, channel, coin);
+    }
 
     /// @dev First room with `status`, searching from a random one.
     function _findRoom(uint256 seed, ZyloRooms.RoomStatus status)
@@ -375,7 +435,12 @@ contract ZyloRoomsInvariantTest is ZyloRoomsBase {
         p.startsAt = t + 40 hours;
         events_.push(_create(p));
 
-        handler = new RoomsHandler(booking, rooms, organizer, actors, events_);
+        events_.push(_createDollarEvent(t));
+
+        MockERC20[] memory coins = new MockERC20[](2);
+        coins[0] = usdt;
+        coins[1] = usdc;
+        handler = new RoomsHandler(booking, rooms, organizer, actors, events_, coins);
 
         bytes4[] memory selectors = new bytes4[](14);
         selectors[0] = RoomsHandler.openRoom.selector;
@@ -396,25 +461,55 @@ contract ZyloRoomsInvariantTest is ZyloRoomsBase {
         targetContract(address(handler));
     }
 
-    /// @dev Every wei ZyloRooms holds is a deposit some member can still get back (or that a
-    ///      fill will move to escrow), and nothing else; the ghost ledger agrees.
-    function invariant_roomDepositsEqualBalance() public view {
-        _assertRoomSolvent();
-        assertEq(
-            address(rooms).balance,
-            handler.ghostDeposited() - handler.ghostRefunded() - handler.ghostFilled(),
-            "ghost ledger"
-        );
+    /// @dev Priced in dollars: rooms where members pay in usdt and usdc race direct bookings.
+    function _createDollarEvent(uint64 t) internal returns (uint256) {
+        ZyloBooking.EventParams memory p = _params();
+        p.paymentToken = ANY_USD;
+        p.price = USD_PRICE;
+        p.capacity = 7;
+        p.perWalletCap = 2;
+        p.returnFeeBps = 300;
+        p.offerWindow = 30 minutes;
+        p.salesEnd = t + 44 hours;
+        p.returnDeadline = t + 30 hours;
+        p.startsAt = t + 46 hours;
+        return _create(p);
     }
 
-    /// @dev Booking escrow stays exactly backed after fills moved room deposits into it.
-    function invariant_bookingEscrowBacked() public view {
-        uint256 escrow;
-        for (uint256 i; i < events_.length; ++i) {
-            escrow += _info(events_[i]).escrow;
+    /// @dev Every unit ZyloRooms holds, per coin, is a deposit some member can still get back
+    ///      (or that a fill will move to escrow), and nothing else; the ghost ledger agrees.
+    function invariant_roomDepositsEqualBalance() public view {
+        _assertRoomSolvent();
+        address[3] memory coins = [NATIVE, address(usdt), address(usdc)];
+        for (uint256 c; c < coins.length; ++c) {
+            address coin = coins[c];
+            uint256 bal = coin == NATIVE ? address(rooms).balance : MockERC20(coin).balanceOf(address(rooms));
+            assertEq(
+                bal,
+                handler.ghostDeposited(coin) - handler.ghostRefunded(coin) - handler.ghostFilled(coin),
+                "ghost ledger"
+            );
         }
-        assertEq(escrow, booking.totalReserved(NATIVE), "escrow == reserved");
-        assertEq(address(booking).balance, booking.totalReserved(NATIVE), "reserved == balance");
+    }
+
+    /// @dev Booking escrow stays exactly backed, per coin, after fills moved room deposits
+    ///      into it: sum over events of escrowOf == totalReserved == balance.
+    function invariant_bookingEscrowBacked() public view {
+        address[3] memory coins = [NATIVE, address(usdt), address(usdc)];
+        for (uint256 c; c < coins.length; ++c) {
+            address coin = coins[c];
+            uint256 escrow;
+            for (uint256 i; i < events_.length; ++i) {
+                escrow += booking.escrowOf(events_[i], coin);
+            }
+            uint256 bal =
+                coin == NATIVE ? address(booking).balance : MockERC20(coin).balanceOf(address(booking));
+            assertEq(escrow, booking.totalReserved(coin), "escrow == reserved");
+            assertEq(bal, booking.totalReserved(coin), "reserved == balance");
+        }
+        for (uint256 i; i < events_.length; ++i) {
+            _assertEventBooks(events_[i]);
+        }
     }
 
     /// @dev Seats and caps: held seats match open rooms, nothing is oversold, and each
@@ -462,12 +557,21 @@ contract ZyloRoomsInvariantTest is ZyloRoomsBase {
             ZyloRooms.RoomInfo memory r = rooms.getRoom(r_);
             assertEq(r.members.length, r.size);
             assertEq(r.states.length, r.size);
+            assertEq(r.tokens.length, r.size);
+            assertEq(r.paymentToken, _info(r.eventId).paymentToken, "room records the event's coin");
             assertEq(r.members[0], r.host);
             assertTrue(r.states[0] != ZyloRooms.MemberState.Invited, "host always paid");
             assertLe(r.expiresAt, _info(r.eventId).salesEnd);
             uint256 paid;
             for (uint256 m; m < r.size; ++m) {
-                if (r.states[m] == ZyloRooms.MemberState.Joined) ++paid;
+                if (r.states[m] == ZyloRooms.MemberState.Joined) {
+                    ++paid;
+                    assertTrue(
+                        booking.acceptsPaymentToken(r.eventId, r.tokens[m]), "paid in an accepted coin"
+                    );
+                } else if (r.states[m] != ZyloRooms.MemberState.Refunded) {
+                    assertEq(r.tokens[m], NATIVE, "no coin recorded for unpaid members");
+                }
                 assertTrue(r.states[m] != ZyloRooms.MemberState.None);
             }
             bool open = r.status == ZyloRooms.RoomStatus.Open;
@@ -480,6 +584,11 @@ contract ZyloRoomsInvariantTest is ZyloRoomsBase {
                     (ZyloBooking.Ticket memory t,) = booking.getTicket(r.firstTicketId + m);
                     assertEq(t.buyer, r.members[m], "member order, consecutive ids");
                     assertEq(t.eventId, r.eventId);
+                    assertEq(
+                        booking.ticketPaymentToken(r.firstTicketId + m),
+                        r.tokens[m],
+                        "ticket in member's coin"
+                    );
                 }
             } else {
                 assertEq(r.firstTicketId, 0);
@@ -500,10 +609,11 @@ contract ZyloRoomsInvariantTest is ZyloRoomsBase {
     }
 
     function afterInvariant() external {
-        string[18] memory names = [
+        string[19] memory names = [
             "open",
             "join",
             "join:fill",
+            "join:fill:usd",
             "leave",
             "dissolve:host",
             "dissolve:anyone",

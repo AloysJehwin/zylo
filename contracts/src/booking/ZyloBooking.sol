@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {AgentIdGated} from "../core/AgentIdGated.sol";
 import {SignedIntents} from "../core/SignedIntents.sol";
@@ -17,11 +18,13 @@ import {OperatorRegistry} from "../core/OperatorRegistry.sol";
 ///         returns the ticket to the protocol, and the seat is offered to the waitlist at the
 ///         original price. Venue staff redeem each ticket once, with a fresh wallet proof (or a
 ///         proof from the phone check-in key the wallet registered). Friends can also book
-///         together through the trusted ZyloRooms contract (`ROOMS`).
-/// @dev Identity is per wallet (the registry is not enumerable). Payments are escrowed per event:
-///      nothing is withdrawable before `settlesAt` (after returns close, and at most
-///      MAX_EARLY_SETTLEMENT before the start), so until then a cancellation is always fully
-///      refundable. Not audited.
+///         together through the trusted ZyloRooms contract (`ROOMS`). An event is priced in BNB,
+///         in one allowlisted ERC-20, or in US dollars (`ANY_USD`), where each guest pays with
+///         any of the USD stablecoins fixed at deploy (all 18 decimals, so $5 = 5e18 of any).
+/// @dev Identity is per wallet (the registry is not enumerable). Payments are escrowed per event
+///      and per coin: nothing is withdrawable before `settlesAt` (after returns close, and at
+///      most MAX_EARLY_SETTLEMENT before the start), so until then a cancellation is always fully
+///      refundable. Each ticket is refunded in the coin it was paid with. Not audited.
 ///      Timestamps: every `block.timestamp` comparison guards a window measured in minutes to
 ///      days (sale window, return deadline, offer expiry, 10-minute check-in proofs), so a few
 ///      seconds of validator drift cannot change an outcome; those lint hits are silenced inline.
@@ -43,6 +46,10 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     uint64 public constant MAX_CHECK_IN_KEY_TTL = 90 days;
     bytes32 public constant KEY_CHECK_IN_TYPEHASH =
         keccak256("KeyCheckIn(uint256 ticketId,bytes32 challenge,uint64 deadline)");
+    /// @notice `paymentToken` of an event priced in US dollars (18 decimals, 5e18 = $5): each
+    ///         guest pays with any accepted USD stablecoin. "USD" in ASCII; never a real token.
+    address public constant ANY_USD = 0x0000000000000000000000000000000000555344;
+    uint256 internal constant MAX_USD_STABLECOINS = 8;
 
     OperatorRegistry public immutable OPERATORS;
     /// @notice The ZyloRooms contract allowed to hold seats and issue tickets for filled rooms.
@@ -76,8 +83,8 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         string name; // short public name, e.g. "Indie Night, Bengaluru"
         string detailsURI; // public details JSON (https://, ipfs:// or data:)
         bytes32 detailsHash; // keccak256 of the details JSON, or zero
-        address paymentToken; // NATIVE (address(0)) or an allowlisted ERC-20
-        uint128 price; // per ticket, in token units; 0 = free event
+        address paymentToken; // NATIVE (address(0)), an allowlisted ERC-20, or ANY_USD
+        uint128 price; // per ticket, in token units (US dollars with 18 decimals for ANY_USD); 0 = free
         uint32 capacity;
         uint16 perWalletCap; // max tickets one Agent ID wallet may hold at once
         uint16 returnFeeBps; // kept from voluntary-return refunds, <= MAX_RETURN_FEE_BPS
@@ -102,15 +109,15 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         uint64 startsAt;
         // live state
         uint32 held; // seats taken: Active + Redeemed tickets
-        uint32 active; // Active (unredeemed) tickets: these are refundable on cancellation
+        uint32 active; // Active (unredeemed) tickets: these are refundable on cancellation (all coins)
         uint32 redeemed;
         uint32 returned;
         uint32 totalBooked; // lifetime bookings, including later returned/refunded
         uint32 reservedOffers; // returned seats currently held for a waitlisted wallet
         bool paused;
         bool canceled;
-        uint256 escrow; // funds held for this event and not yet withdrawn
-        uint256 withdrawn;
+        uint256 escrow; // funds held for this event and not yet withdrawn (sum over its coins)
+        uint256 withdrawn; // sum over its coins
         bytes32 detailsHash;
         string name;
         string detailsURI;
@@ -159,6 +166,15 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     mapping(uint256 eventId => uint256) public roomHeldSeats;
     /// @notice The wallet's registered phone check-in key and when it expires (inclusive).
     mapping(address wallet => CheckInKey) public checkInKeyOf;
+    /// @notice USD stablecoins accepted for ANY_USD events (fixed at deploy).
+    mapping(address token => bool) public isUsdStablecoin;
+    address[] private _usdStablecoins;
+    /// @notice Per event and coin: escrow held, and Active tickets paid in that coin. The event
+    ///         totals (`EventInfo.escrow`, `.active`) always equal the sums over its coins.
+    mapping(uint256 eventId => mapping(address token => uint256)) public escrowOf;
+    mapping(uint256 eventId => mapping(address token => uint256)) public activeOf;
+    /// @dev The coin of each ticket of an ANY_USD event (other events: the event's paymentToken).
+    mapping(uint256 ticketId => address token) private _ticketToken;
 
     // ---------------------------------------------------------------- events
 
@@ -180,13 +196,22 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         uint256 firstTicketId,
         uint256 quantity,
         uint256 paid,
-        bool viaWaitlistOffer
+        bool viaWaitlistOffer,
+        address paymentToken
     );
     event TicketReturned(
-        uint256 indexed eventId, uint256 indexed ticketId, address indexed holder, uint256 refund
+        uint256 indexed eventId,
+        uint256 indexed ticketId,
+        address indexed holder,
+        uint256 refund,
+        address paymentToken
     );
     event TicketRefunded(
-        uint256 indexed eventId, uint256 indexed ticketId, address indexed holder, uint256 amount
+        uint256 indexed eventId,
+        uint256 indexed ticketId,
+        address indexed holder,
+        uint256 amount,
+        address paymentToken
     );
     event WaitlistJoined(uint256 indexed eventId, address indexed wallet, uint256 queueIndex);
     event SeatOffered(uint256 indexed eventId, address indexed wallet, uint64 expiresAt);
@@ -202,7 +227,9 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         address scanner,
         RedeemMethod method
     );
-    event ProceedsWithdrawn(uint256 indexed eventId, address indexed organizer, uint256 amount);
+    event ProceedsWithdrawn(
+        uint256 indexed eventId, address indexed organizer, address indexed paymentToken, uint256 amount
+    );
     event CheckInKeySet(address indexed wallet, address indexed key, uint64 expiresAt);
     event CheckInKeyRevoked(address indexed wallet);
     /// @dev ERC-5192: every ticket is locked (non-transferable) from mint.
@@ -213,7 +240,8 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     error InvalidOperatorRegistry(address registry);
     error NotApprovedOrganizer(address account);
     /// @dev field: 1 name, 2 capacity, 3 perWalletCap, 4 returnFeeBps, 5 sales window,
-    ///      6 salesEnd after startsAt, 7 returnDeadline after startsAt, 8 offerWindow
+    ///      6 salesEnd after startsAt, 7 returnDeadline after startsAt, 8 offerWindow,
+    ///      9 ANY_USD needs a price above 0 and at least one USD stablecoin in this deployment
     error InvalidEventParams(uint8 field);
     error UnknownEvent(uint256 eventId);
     error UnknownTicket(uint256 ticketId);
@@ -243,6 +271,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     error NotRooms(address caller);
     error InvalidCheckInKey(address key, uint64 expiresAt);
     error NoCheckInKey(address wallet);
+    /// @dev The event is priced in US dollars: use `bookWithToken` and pick a stablecoin.
+    error PaymentTokenRequired(uint256 eventId);
+    error PaymentTokenNotAccepted(uint256 eventId, address token);
+    /// @dev Constructor: zero, ANY_USD, no code, not 18 decimals, or listed twice.
+    error InvalidUsdStablecoin(address token);
+    error TooManyUsdStablecoins(uint256 count);
+    error RoomFillMismatch(uint256 members, uint256 tokens);
 
     // ---------------------------------------------------------------- setup
 
@@ -251,30 +286,46 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     /// @param rooms the ZyloRooms contract (deployed right after this one, so its address is
     ///        predicted; ZyloRooms checks `ROOMS() == address(this)`). Zero disables rooms.
     /// @param erc20Tokens ERC-20 payment tokens to allow besides native BNB (fixed forever)
+    /// @param stablecoins USD stablecoins for ANY_USD events (fixed forever, at most 8). Each
+    ///        must have code and 18 decimals, and appear once; it also becomes a payment token
+    ///        (it may be listed in `erc20Tokens` as well).
     constructor(
         address agentIdRegistry,
         address operatorRegistry,
         // Zero is allowed on purpose: it deploys ZyloBooking with rooms disabled.
         // forge-lint: disable-next-line(missing-zero-check)
         address rooms,
-        address[] memory erc20Tokens
+        address[] memory erc20Tokens,
+        address[] memory stablecoins
     ) ERC721("Zylo Ticket", "ZTIX") AgentIdGated(agentIdRegistry) SignedIntents("Zylo Booking", "1") {
         if (operatorRegistry.code.length == 0) revert InvalidOperatorRegistry(operatorRegistry);
         OPERATORS = OperatorRegistry(operatorRegistry);
         ROOMS = rooms;
         _setPaymentToken(NATIVE, true);
         for (uint256 i; i < erc20Tokens.length; ++i) {
+            address t = erc20Tokens[i];
             // Deploy-time validation: one bad token must abort the whole deployment.
             // forge-lint: disable-next-line(require-revert-in-loop)
-            if (erc20Tokens[i].code.length == 0) revert TokenNotAllowed(erc20Tokens[i]);
-            _setPaymentToken(erc20Tokens[i], true);
+            if (t.code.length == 0 || t == ANY_USD) revert TokenNotAllowed(t);
+            _setPaymentToken(t, true);
+        }
+        uint256 n = stablecoins.length;
+        if (n > MAX_USD_STABLECOINS) revert TooManyUsdStablecoins(n);
+        for (uint256 i; i < n; ++i) {
+            address t = stablecoins[i];
+            bool bad = t == NATIVE || t == ANY_USD || t.code.length == 0 || isUsdStablecoin[t];
+            // forge-lint: disable-next-line(require-revert-in-loop)
+            if (bad || !_has18Decimals(t)) revert InvalidUsdStablecoin(t);
+            isUsdStablecoin[t] = true;
+            _usdStablecoins.push(t);
+            if (!isPaymentToken[t]) _setPaymentToken(t, true);
         }
     }
 
     // ---------------------------------------------------------------- organizer
 
     function createEvent(EventParams calldata p) external returns (uint256 eventId) {
-        if (!OPERATORS.isActiveOperator(msg.sender)) revert NotApprovedOrganizer(msg.sender);
+        if (!_isActiveOperator(msg.sender)) revert NotApprovedOrganizer(msg.sender);
         _validate(p);
 
         eventId = nextEventId++;
@@ -313,7 +364,7 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     function cancelEvent(uint256 eventId) external {
         EventInfo storage e = _event(eventId);
         if (e.canceled || e.withdrawn != 0) revert CannotCancel(eventId);
-        if (msg.sender != e.organizer && OPERATORS.isActiveOperator(e.organizer)) {
+        if (msg.sender != e.organizer && _isActiveOperator(e.organizer)) {
             revert NotOrganizer(eventId, msg.sender);
         }
         e.canceled = true;
@@ -322,23 +373,49 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     }
 
     /// @notice Organizer collects what no buyer can claim back: everything from `settlesAt` on,
-    ///         or (after a cancellation) return fees and redeemed tickets' payments.
+    ///         or (after a cancellation) return fees and redeemed tickets' payments. Pays every
+    ///         coin of the event that has something withdrawable; `amount` is their sum.
     function withdrawProceeds(uint256 eventId) external nonReentrant returns (uint256 amount) {
-        EventInfo storage e = _event(eventId);
-        if (msg.sender != e.organizer) revert NotOrganizer(eventId, msg.sender);
-        if (!OPERATORS.isActiveOperator(msg.sender)) revert NotApprovedOrganizer(msg.sender);
-        amount = withdrawable(eventId);
+        EventInfo storage e = _withdrawingEvent(eventId);
+        address[] memory coins = _paymentTokens(e);
+        uint256 n = coins.length; // <= MAX_USD_STABLECOINS
+        uint256[] memory amounts = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            uint256 a = _withdrawableIn(eventId, e, coins[i]);
+            // forge-lint: disable-next-line(block-timestamp)
+            if (a == 0) continue;
+            amounts[i] = a;
+            amount += a;
+            _debitProceeds(eventId, e, coins[i], a);
+        }
+        // forge-lint: disable-next-line(block-timestamp)
         if (amount == 0) revert NothingToWithdraw(eventId);
-        e.escrow -= amount;
-        e.withdrawn += amount;
-        emit ProceedsWithdrawn(eventId, msg.sender, amount);
-        _payoutReserved(e.paymentToken, msg.sender, amount);
+        for (uint256 i; i < n; ++i) {
+            if (amounts[i] != 0) _payoutReserved(coins[i], msg.sender, amounts[i]);
+        }
+    }
+
+    /// @notice Like `withdrawProceeds`, for one coin only, so a coin that is paused or blocks the
+    ///         organizer cannot hold up the others.
+    function withdrawProceedsIn(uint256 eventId, address token)
+        external
+        nonReentrant
+        returns (uint256 amount)
+    {
+        EventInfo storage e = _withdrawingEvent(eventId);
+        amount = _withdrawableIn(eventId, e, token);
+        // forge-lint: disable-next-line(block-timestamp)
+        if (amount == 0) revert NothingToWithdraw(eventId);
+        _debitProceeds(eventId, e, token, amount);
+        _payoutReserved(token, msg.sender, amount);
     }
 
     // ---------------------------------------------------------------- buyers
 
-    /// @notice Book `quantity` tickets. `channel` labels the storefront, app or assistant that
-    ///         prepared the call (self-reported, for attribution only).
+    /// @notice Book `quantity` tickets, paying in the event's coin (BNB as `msg.value`, or an
+    ///         ERC-20 approved beforehand). `channel` labels the storefront, app or assistant that
+    ///         prepared the call (self-reported, for attribution only). ANY_USD events need
+    ///         `bookWithToken`.
     /// @dev A wallet holding a live waitlist offer books exactly one ticket from its reserved seat.
     function book(uint256 eventId, uint256 quantity, bytes32 channel)
         external
@@ -348,6 +425,30 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         returns (uint256 firstTicketId)
     {
         EventInfo storage e = _event(eventId);
+        address token = e.paymentToken;
+        if (token == ANY_USD) revert PaymentTokenRequired(eventId);
+        firstTicketId = _book(eventId, e, quantity, channel, token);
+    }
+
+    /// @notice `book`, paying with `token`: for an ANY_USD event any accepted USD stablecoin
+    ///         (`price * quantity` of it, approved beforehand), otherwise the event's own coin.
+    function bookWithToken(uint256 eventId, uint256 quantity, bytes32 channel, address token)
+        external
+        payable
+        nonReentrant
+        onlyAgentIdHolder
+        returns (uint256 firstTicketId)
+    {
+        EventInfo storage e = _event(eventId);
+        if (!_accepts(e, token)) revert PaymentTokenNotAccepted(eventId, token);
+        firstTicketId = _book(eventId, e, quantity, channel, token);
+    }
+
+    /// @dev Shared by `book` and `bookWithToken`, including the waitlist offer path.
+    function _book(uint256 eventId, EventInfo storage e, uint256 quantity, bytes32 channel, address token)
+        private
+        returns (uint256 firstTicketId)
+    {
         _requireOnSale(eventId, e);
         if (quantity == 0 || quantity > e.perWalletCap) revert InvalidQuantity(quantity);
 
@@ -371,19 +472,23 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         }
 
         uint256 total = uint256(e.price) * quantity;
+        _heldBy[eventId][id] = heldNow + quantity;
+        firstTicketId = _issue(eventId, e, msg.sender, quantity, channel, total, viaOffer, token);
+
+        // Payment last: every check and write above is final before the coin is pulled, so a
+        // coin that ever calls back into the payer (e.g. after a proxy upgrade) sees settled
+        // state. The pull reverts the whole booking if the exact amount doesn't arrive.
         if (total == 0) {
             if (msg.value != 0) revert UnexpectedNativeValue(msg.value);
         } else {
-            _collectAndReserve(e.paymentToken, total);
-            e.escrow += total;
+            _escrowAdd(eventId, e, token, total);
+            _collectAndReserve(token, total);
         }
-
-        _heldBy[eventId][id] = heldNow + quantity;
-        firstTicketId = _issue(eventId, e, msg.sender, quantity, channel, total, viaOffer);
     }
 
     /// @notice Give an unused ticket back to the protocol before the return deadline. The holder
-    ///         is refunded the price minus the published return fee, and the seat is offered to
+    ///         is refunded the price minus the published return fee (in the coin the ticket was
+    ///         paid with), and the seat is offered to
     ///         the next waitlisted wallet (or released to everyone if the waitlist is empty).
     /// @dev No Agent ID check: a holder who later loses their Agent ID keeps their refund right.
     ///      Returns also close the moment the event starts, even when returnDeadline == startsAt.
@@ -400,21 +505,22 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
             revert ReturnWindowClosed(eventId, deadline);
         }
 
+        address coin = _ticketCoin(ticketId, e);
         refund = uint256(e.price) - (uint256(e.price) * e.returnFeeBps) / 10_000;
         t.status = TicketStatus.Returned;
-        _releaseHolding(eventId, e, msg.sender);
+        _releaseHolding(eventId, e, msg.sender, coin);
         e.returned += 1;
-        e.escrow -= refund;
+        _escrowSub(eventId, e, coin, refund);
         delete _presentations[ticketId];
         _burn(ticketId);
-        emit TicketReturned(eventId, ticketId, msg.sender, refund);
+        emit TicketReturned(eventId, ticketId, msg.sender, refund, coin);
 
         _offerNextSeat(eventId, e);
-        _payoutReserved(e.paymentToken, msg.sender, refund);
+        _payoutReserved(coin, msg.sender, refund);
     }
 
-    /// @notice Full refund of an active ticket of a canceled event. The holder or the organizer
-    ///         may trigger it; the money always goes to the holder.
+    /// @notice Full refund of an active ticket of a canceled event, in the coin it was paid with.
+    ///         The holder or the organizer may trigger it; the money always goes to the holder.
     function claimRefund(uint256 ticketId) external nonReentrant returns (uint256 amount) {
         Ticket storage t = _tickets[ticketId];
         if (t.status == TicketStatus.None) revert UnknownTicket(ticketId);
@@ -425,14 +531,15 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         address holder = _ownerOf(ticketId);
         if (msg.sender != holder && msg.sender != e.organizer) revert NotTicketHolder(ticketId, msg.sender);
 
+        address coin = _ticketCoin(ticketId, e);
         amount = e.price;
         t.status = TicketStatus.Refunded;
-        _releaseHolding(eventId, e, holder);
-        e.escrow -= amount;
+        _releaseHolding(eventId, e, holder, coin);
+        _escrowSub(eventId, e, coin, amount);
         delete _presentations[ticketId];
         _burn(ticketId);
-        emit TicketRefunded(eventId, ticketId, holder, amount);
-        _payoutReserved(e.paymentToken, holder, amount);
+        emit TicketRefunded(eventId, ticketId, holder, amount, coin);
+        _payoutReserved(coin, holder, amount);
     }
 
     // ---------------------------------------------------------------- waitlist
@@ -581,13 +688,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     // ---------------------------------------------------------------- rooms (ZyloRooms only)
 
     /// @notice ZyloRooms: count one pending room seat against `wallet`'s cap and, when a room
-    ///         opens (`seats` > 0), hold `seats` seats of the event for it.
-    /// @dev Same eligibility as `book` (event on sale, Agent ID). Rooms take BNB-priced and free
-    ///      events only. A pending room seat counts in `heldBy`, so it limits direct bookings,
-    ///      waitlist offers and other rooms alike.
+    ///         opens (`seats` > 0), hold `seats` seats of the event for it. Returns the event's
+    ///         price, sales end and paymentToken (BNB, one ERC-20, or ANY_USD).
+    /// @dev Same eligibility as `book` (event on sale, Agent ID). A pending room seat counts in
+    ///      `heldBy`, so it limits direct bookings, waitlist offers and other rooms alike.
     function roomHold(uint256 eventId, address wallet, uint256 seats)
         external
-        returns (uint256 price, uint64 salesEnd)
+        returns (uint128 price, uint64 salesEnd, address paymentToken)
     {
         _onlyRooms();
         EventInfo storage e = _event(eventId);
@@ -598,12 +705,11 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         if (heldNow >= e.perWalletCap) revert WalletCapExceeded(eventId, heldNow, 1, e.perWalletCap);
         _heldBy[eventId][id] = heldNow + 1;
         if (seats != 0) {
-            if (e.paymentToken != NATIVE) revert TokenNotAllowed(e.paymentToken);
             uint256 available = availableSeats(eventId);
             if (seats > available) revert SoldOut(eventId, available, seats);
             roomHeldSeats[eventId] += seats;
         }
-        return (e.price, e.salesEnd);
+        return (e.price, e.salesEnd, e.paymentToken);
     }
 
     /// @notice ZyloRooms: release the pending seats of `wallets` (a leave or a dissolve) and,
@@ -624,9 +730,12 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     }
 
     /// @notice ZyloRooms: a room filled. Its held seats become one ticket per member (member
-    ///         order, consecutive ids) and the deposits (`msg.value`) move into the event escrow.
+    ///         order, consecutive ids), each paid in `tokens[i]`, and the deposits move into the
+    ///         event escrow: BNB as `msg.value` (price per BNB-paying member), each ERC-20 already
+    ///         transferred here by ZyloRooms (price per member paying with it).
     /// @dev Called in the same transaction as the completing `roomHold`, which checked the sale.
-    function roomFill(uint256 eventId, address[] calldata members, bytes32 channel)
+    ///      Loops are bounded by the room size (<= 6).
+    function roomFill(uint256 eventId, address[] calldata members, address[] calldata tokens, bytes32 channel)
         external
         payable
         nonReentrant
@@ -635,15 +744,24 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         _onlyRooms();
         EventInfo storage e = _events[eventId];
         uint256 n = members.length;
+        if (tokens.length != n) revert RoomFillMismatch(n, tokens.length);
         uint256 price = e.price;
-        if (msg.value != price * n) revert IncorrectNativeValue(price * n, msg.value);
-        e.escrow += msg.value;
-        totalReserved[NATIVE] += msg.value;
+        uint256 nativeTotal;
         roomHeldSeats[eventId] -= n;
         firstTicketId = nextTicketId;
         for (uint256 i; i < n; ++i) {
-            _issue(eventId, e, members[i], 1, channel, price, false);
+            address coin = tokens[i];
+            // Bounded (<= 6 members): a bad coin must abort the whole fill.
+            // forge-lint: disable-next-line(require-revert-in-loop)
+            if (!_accepts(e, coin)) revert PaymentTokenNotAccepted(eventId, coin);
+            // forge-lint: disable-next-line(uninitialized-local)
+            if (coin == NATIVE) nativeTotal += price;
+            else _reserveFromSurplus(coin, price); // reverts unless ZyloRooms sent it
+            _escrowAdd(eventId, e, coin, price);
+            _issue(eventId, e, members[i], 1, channel, price, false, coin);
         }
+        if (msg.value != nativeTotal) revert IncorrectNativeValue(nativeTotal, msg.value);
+        totalReserved[NATIVE] += nativeTotal;
     }
 
     // ---------------------------------------------------------------- views
@@ -654,6 +772,33 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
 
     function getEvent(uint256 eventId) external view returns (EventInfo memory) {
         return _event(eventId);
+    }
+
+    /// @notice The USD stablecoins ANY_USD events accept, in deployment order.
+    function usdStablecoins() external view returns (address[] memory) {
+        return _usdStablecoins;
+    }
+
+    /// @notice True when a guest may pay for this event with `token`: a USD stablecoin for
+    ///         ANY_USD events, otherwise exactly the event's paymentToken (address(0) for BNB).
+    ///         False for unknown events.
+    function acceptsPaymentToken(uint256 eventId, address token) external view returns (bool) {
+        EventInfo storage e = _events[eventId];
+        return e.organizer != address(0) && _accepts(e, token);
+    }
+
+    /// @notice The concrete coins this event can hold: the stablecoin list for ANY_USD, else
+    ///         [paymentToken].
+    function paymentTokensOf(uint256 eventId) external view returns (address[] memory) {
+        return _paymentTokens(_event(eventId));
+    }
+
+    /// @notice The coin a ticket was paid with (and is refunded in): the event's paymentToken
+    ///         unless the event is ANY_USD.
+    function ticketPaymentToken(uint256 ticketId) external view returns (address) {
+        Ticket storage t = _tickets[ticketId];
+        if (t.status == TicketStatus.None) revert UnknownTicket(ticketId);
+        return _ticketCoin(ticketId, _events[t.eventId]);
     }
 
     /// @notice Seats anyone eligible can book right now (excludes seats held for waitlist offers
@@ -741,7 +886,7 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     }
 
     function isScanner(uint256 eventId, address account) public view returns (bool) {
-        return OPERATORS.hasRole(_events[eventId].organizer, SCANNER_ROLE, bytes32(eventId), account);
+        return _hasScannerRole(_events[eventId].organizer, eventId, account);
     }
 
     /// @notice When a live event's proceeds unlock:
@@ -752,9 +897,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         return _settlesAt(_event(eventId));
     }
 
-    /// @notice Proceeds the organizer can withdraw now. Nothing before `settlesAt`; after a
-    ///         cancellation, everything except the full refunds still owed to active tickets.
-    function withdrawable(uint256 eventId) public view returns (uint256) {
+    /// @notice Proceeds the organizer can withdraw now, summed over the event's coins (see
+    ///         `withdrawableIn`). Nothing before `settlesAt`; after a cancellation, everything
+    ///         except the full refunds still owed to active tickets.
+    /// @dev Computed on the event totals. That equals the sum of `withdrawableIn` over
+    ///      `paymentTokensOf(eventId)`: while a refund can still be owed, every coin's escrow
+    ///      covers its own active tickets, so no per-coin term is floored at 0.
+    function withdrawable(uint256 eventId) external view returns (uint256) {
         EventInfo storage e = _events[eventId];
         uint256 escrow = e.escrow;
         if (!e.canceled) {
@@ -763,6 +912,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         }
         uint256 liability = uint256(e.active) * e.price;
         return escrow > liability ? escrow - liability : 0;
+    }
+
+    /// @notice Proceeds in `token` the organizer can withdraw now. Nothing before `settlesAt`;
+    ///         after a cancellation, everything except the full refunds still owed to active
+    ///         tickets paid in `token`.
+    function withdrawableIn(uint256 eventId, address token) external view returns (uint256) {
+        return _withdrawableIn(eventId, _events[eventId], token);
     }
 
     /// @notice ERC-5192: tickets are always locked.
@@ -791,6 +947,17 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
 
     // ---------------------------------------------------------------- internals
 
+    /// @dev Tickets are locked (ERC-5192): every transfer reverts before any other check. (This
+    ///      also keeps ERC721's receiver-callback code out of the deployed bytecode.)
+    function transferFrom(address, address, uint256) public pure override {
+        revert TicketsNonTransferable();
+    }
+
+    /// @dev See `transferFrom`. The 3-argument `safeTransferFrom` forwards here.
+    function safeTransferFrom(address, address, uint256, bytes memory) public pure override {
+        revert TicketsNonTransferable();
+    }
+
     /// @dev Tickets can only be minted (booking) and burned (return/refund), never transferred.
     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
         address from = _ownerOf(tokenId);
@@ -801,23 +968,115 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     }
 
     /// @dev Granting an approval for a locked ticket is meaningless and would only mislead
-    ///      marketplaces or phishing victims, so it reverts. Clearing an approval (to == 0, which
-    ///      ERC721 does internally on burn) still works.
-    function _approve(address to, uint256 tokenId, address auth, bool emitEvent) internal override {
-        // Mints in _issue()'s loop never clear approvals, so this cannot revert inside that loop.
-        // forge-lint: disable-next-line(require-revert-in-loop)
+    ///      marketplaces or phishing victims, so it reverts. "Clearing" one (to == 0) is accepted
+    ///      for an existing ticket and changes nothing: no ticket ever has an approval.
+    function approve(address to, uint256 tokenId) public view override {
         if (to != address(0)) revert TicketsNonTransferable();
-        super._approve(to, tokenId, auth, emitEvent);
+        _requireOwned(tokenId);
     }
 
-    /// @dev Same for operator approvals: every ticket this contract issues is locked.
-    function _setApprovalForAll(address owner, address operator, bool approved) internal override {
+    /// @dev Same for operator approvals: granting reverts, revoking is a no-op (none exist).
+    function setApprovalForAll(address, bool approved) public pure override {
         if (approved) revert TicketsNonTransferable();
-        super._setApprovalForAll(owner, operator, approved);
+    }
+
+    function getApproved(uint256 tokenId) public view override returns (address) {
+        _requireOwned(tokenId);
+        return address(0);
+    }
+
+    function isApprovedForAll(address, address) public pure override returns (bool) {
+        return false;
+    }
+
+    /// @dev Approvals are never stored. ERC721 only calls this to clear one on burn (nothing
+    ///      to clear); anything else reverts.
+    function _approve(address to, uint256, address, bool) internal pure override {
+        // Never reached from _issue()'s mint loop (mints do not touch approvals).
+        // forge-lint: disable-next-line(require-revert-in-loop)
+        if (to != address(0)) revert TicketsNonTransferable();
     }
 
     function _onlyRooms() private view {
         if (msg.sender != ROOMS) revert NotRooms(msg.sender); // msg.sender is never 0
+    }
+
+    /// @dev Deploy-time only: does `token` report 18 decimals?
+    function _has18Decimals(address token) private view returns (bool) {
+        // Constructor loop over at most MAX_USD_STABLECOINS tokens.
+        // forge-lint: disable-next-line(calls-loop)
+        try IERC20Metadata(token).decimals() returns (uint8 d) {
+            return d == 18;
+        } catch {
+            return false;
+        }
+    }
+
+    function _accepts(EventInfo storage e, address token) private view returns (bool) {
+        address pt = e.paymentToken;
+        return pt == ANY_USD ? isUsdStablecoin[token] : token == pt;
+    }
+
+    function _paymentTokens(EventInfo storage e) private view returns (address[] memory coins) {
+        address pt = e.paymentToken;
+        if (pt == ANY_USD) return _usdStablecoins;
+        coins = new address[](1);
+        coins[0] = pt;
+    }
+
+    function _ticketCoin(uint256 ticketId, EventInfo storage e) private view returns (address) {
+        address pt = e.paymentToken;
+        return pt == ANY_USD ? _ticketToken[ticketId] : pt;
+    }
+
+    function _withdrawingEvent(uint256 eventId) private view returns (EventInfo storage e) {
+        e = _event(eventId);
+        if (msg.sender != e.organizer) revert NotOrganizer(eventId, msg.sender);
+        if (!_isActiveOperator(msg.sender)) revert NotApprovedOrganizer(msg.sender);
+    }
+
+    /// @dev Book a withdrawal of `amount` in `token` (state and log only; the caller pays).
+    function _debitProceeds(uint256 eventId, EventInfo storage e, address token, uint256 amount) private {
+        _escrowSub(eventId, e, token, amount);
+        e.withdrawn += amount;
+        emit ProceedsWithdrawn(eventId, msg.sender, token, amount);
+    }
+
+    function _withdrawableIn(uint256 eventId, EventInfo storage e, address token)
+        private
+        view
+        returns (uint256)
+    {
+        uint256 escrow = escrowOf[eventId][token];
+        if (!e.canceled) {
+            // forge-lint: disable-next-line(block-timestamp)
+            return block.timestamp < _settlesAt(e) ? 0 : escrow;
+        }
+        uint256 liability = activeOf[eventId][token] * e.price;
+        return escrow > liability ? escrow - liability : 0;
+    }
+
+    // Every change to an event's escrow or active count goes through these, so the per-coin
+    // values always sum to the event totals.
+
+    function _escrowAdd(uint256 eventId, EventInfo storage e, address token, uint256 amount) private {
+        e.escrow += amount;
+        escrowOf[eventId][token] += amount;
+    }
+
+    function _escrowSub(uint256 eventId, EventInfo storage e, address token, uint256 amount) private {
+        e.escrow -= amount;
+        escrowOf[eventId][token] -= amount;
+    }
+
+    function _activeAdd(uint256 eventId, EventInfo storage e, address token, uint32 count) private {
+        e.active += count;
+        activeOf[eventId][token] += count;
+    }
+
+    function _activeSubOne(uint256 eventId, EventInfo storage e, address token) private {
+        e.active -= 1;
+        activeOf[eventId][token] -= 1;
     }
 
     /// @dev Unknown events (all zero) settle at 0; their escrow is 0 as well.
@@ -849,11 +1108,25 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         if (e.paused) return 2;
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < e.salesStart || block.timestamp > e.salesEnd) return 3;
-        return OPERATORS.isActiveOperator(e.organizer) ? 0 : 4;
+        return _isActiveOperator(e.organizer) ? 0 : 4;
+    }
+
+    // One call site per OperatorRegistry query keeps the bytecode under the EIP-170 limit.
+
+    function _isActiveOperator(address account) private view returns (bool) {
+        return OPERATORS.isActiveOperator(account);
+    }
+
+    function _hasScannerRole(address organizer, uint256 eventId, address account)
+        private
+        view
+        returns (bool)
+    {
+        return OPERATORS.hasRole(organizer, SCANNER_ROLE, bytes32(eventId), account);
     }
 
     function _requireScanner(uint256 eventId, EventInfo storage e) private view {
-        if (!OPERATORS.hasRole(e.organizer, SCANNER_ROLE, bytes32(eventId), msg.sender)) {
+        if (!_hasScannerRole(e.organizer, eventId, msg.sender)) {
             revert NotScanner(eventId, msg.sender);
         }
     }
@@ -885,13 +1158,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         RedeemMethod method
     ) private {
         t.status = TicketStatus.Redeemed;
-        e.active -= 1;
+        _activeSubOne(eventId, e, _ticketCoin(ticketId, e));
         e.redeemed += 1;
         emit TicketRedeemed(eventId, ticketId, holder, msg.sender, method);
     }
 
-    /// @dev Mints `quantity` locked tickets to `buyer` with consecutive ids and records them.
-    ///      Seat availability, caps and payment are the caller's job.
+    /// @dev Mints `quantity` locked tickets to `buyer` with consecutive ids and records them,
+    ///      paid in `token`. Seat availability, caps and payment are the caller's job.
     function _issue(
         uint256 eventId,
         EventInfo storage e,
@@ -899,12 +1172,13 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         uint256 quantity,
         bytes32 channel,
         uint256 paid,
-        bool viaOffer
+        bool viaOffer,
+        address token
     ) private returns (uint256 firstTicketId) {
         // forge-lint: disable-next-line(unsafe-typecast)
         uint32 q = uint32(quantity); // quantity <= perWalletCap (uint16)
         e.held += q;
-        e.active += q;
+        _activeAdd(eventId, e, token, q);
         e.totalBooked += q;
         _bookedBy[eventId][identityKey(buyer)] += quantity;
         channelBookings[eventId][channel] += quantity;
@@ -913,9 +1187,11 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
         nextTicketId = firstTicketId + quantity;
         // forge-lint: disable-next-line(unsafe-typecast)
         uint64 eventId64 = uint64(eventId); // ids are sequential from 1; existence checked by callers
+        bool recordCoin = e.paymentToken == ANY_USD;
         for (uint256 i; i < quantity; ++i) {
             uint256 ticketId = firstTicketId + i;
             _tickets[ticketId] = Ticket({eventId: eventId64, buyer: buyer, status: TicketStatus.Active});
+            if (recordCoin) _ticketToken[ticketId] = token;
             _walletTickets[buyer].push(ticketId);
             _eventTickets[eventId].push(ticketId);
             // Deliberately no onERC721Received callback: none is needed for a locked ticket and
@@ -925,12 +1201,12 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
             emit Locked(ticketId);
         }
 
-        emit TicketsBooked(eventId, buyer, channel, firstTicketId, quantity, paid, viaOffer);
+        emit TicketsBooked(eventId, buyer, channel, firstTicketId, quantity, paid, viaOffer, token);
     }
 
-    function _releaseHolding(uint256 eventId, EventInfo storage e, address holder) private {
+    function _releaseHolding(uint256 eventId, EventInfo storage e, address holder, address coin) private {
         e.held -= 1;
-        e.active -= 1;
+        _activeSubOne(eventId, e, coin);
         _heldBy[eventId][identityKey(holder)] -= 1;
     }
 
@@ -983,7 +1259,11 @@ contract ZyloBooking is ERC721, AgentIdGated, SignedIntents, TokenPayments {
     function _validate(EventParams calldata p) private view {
         uint256 nameLen = bytes(p.name).length;
         if (nameLen == 0 || nameLen > MAX_NAME_BYTES) revert InvalidEventParams(1);
-        if (!isPaymentToken[p.paymentToken]) revert TokenNotAllowed(p.paymentToken);
+        if (p.paymentToken == ANY_USD) {
+            if (p.price == 0 || _usdStablecoins.length == 0) revert InvalidEventParams(9);
+        } else if (!isPaymentToken[p.paymentToken]) {
+            revert TokenNotAllowed(p.paymentToken);
+        }
         if (p.capacity == 0) revert InvalidEventParams(2);
         if (p.perWalletCap == 0) revert InvalidEventParams(3);
         if (p.returnFeeBps > MAX_RETURN_FEE_BPS) revert InvalidEventParams(4);

@@ -1,4 +1,5 @@
 import { formatEther, type Address } from 'viem';
+import { BNB_TOKEN, formatAmount, formatUsd, isAnyUsd, type TokenInfo } from './sdk.ts';
 
 /** "0.001 BNB", "Free" for zero. Trims trailing zeros, keeps up to 6 decimals. */
 export function formatBnb(wei: bigint, opts: { free?: string; unit?: boolean } = {}): string {
@@ -9,6 +10,21 @@ export function formatBnb(wei: bigint, opts: { free?: string; unit?: boolean } =
   const num = trimmed ? `${whole}.${trimmed}` : (whole ?? '0');
   const shown = wei > 0n && num === '0' ? '<0.000001' : num;
   return opts.unit === false ? shown : `${shown} BNB`;
+}
+
+/**
+ * An amount in a price unit: "0.01 BNB" (console rounding), "$12.50" for a US-dollar event (a
+ * total over every coin its guests paid with), "$5 USDT" for one stablecoin, "5 CAKE".
+ */
+export function formatMoney(amount: bigint, token: TokenInfo = BNB_TOKEN): string {
+  if (token.native) return formatBnb(amount);
+  if (isAnyUsd(token.address)) return formatUsd(amount, token.decimals);
+  return formatAmount(amount, token);
+}
+
+/** Like formatMoney, but a stablecoin amount reads "$5" (for rows that already name the coin). */
+export function formatCoinAmount(amount: bigint, token: TokenInfo): string {
+  return token.usd ? formatUsd(amount, token.decimals) : formatMoney(amount, token);
 }
 
 export function shortAddress(address: string, chars = 4): string {

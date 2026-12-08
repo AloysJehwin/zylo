@@ -10,11 +10,13 @@
 import { decodeFunctionResult, encodeFunctionData, getAddress, isAddress, type Address, type Hex, type PublicClient } from 'viem';
 import { zyloBookingAbi, zyloRoomsAbi } from './generated/abis.ts';
 import {
+  assertPaymentToken,
   BNB_TOKEN,
   chainNow,
   channelId,
   channelLabel,
   formatAmount,
+  formatPayment,
   isoTime,
   NATIVE_TOKEN,
   preparedCall,
@@ -28,6 +30,7 @@ import {
 } from './booking.ts';
 import type { PreparedCall } from './calls.ts';
 import type { DecodedEvent } from './receipts.ts';
+import { formatUsd, isAnyUsd, USD_PRICE } from './stablecoins.ts';
 
 export const ROOM_STATUS = ['None', 'Open', 'Filled', 'Dissolved'] as const;
 export type RoomStatusName = (typeof ROOM_STATUS)[number];
@@ -46,6 +49,8 @@ export interface RoomMember {
   address: Address;
   state: MemberStateName;
   isHost: boolean;
+  /** the coin this member paid with (address(0) for BNB, and for members who have not joined) */
+  token: Address;
 }
 
 export interface Room {
@@ -62,8 +67,12 @@ export interface Room {
   channelLabel: string;
   /** first of `size` consecutive ticket ids, once filled */
   firstTicketId: bigint | null;
-  /** event price at open: what each member pays */
+  /** event price at open: what each member pays (18-decimal dollars when anyUsd) */
   pricePerSeat: bigint;
+  /** the event's paymentToken: address(0) = BNB, an ERC-20, or ANY_USD (each member picks a stablecoin) */
+  paymentToken: Address;
+  /** priced in US dollars: each member pays with one of the accepted stablecoins */
+  anyUsd: boolean;
   /** host first, then friends in the order given */
   members: RoomMember[];
   /** invited friends who have not joined (paid) yet */
@@ -158,7 +167,7 @@ export function validateRoomOpen(p: {
   expiresAt?: number;
   nowSeconds: number;
   salesEnd: number;
-  /** event price token: rooms support BNB and free events only */
+  /** the event's paymentToken (kept for callers; every coin is supported since stablecoin payments) */
   paymentToken?: Address;
 }): string[] {
   const problems: string[] = [];
@@ -183,7 +192,6 @@ export function validateRoomOpen(p: {
     problems.push(`the room must expire after now and no later than ${isoTime(max)} (24 h and the end of sales)`);
   }
   if (max <= p.nowSeconds) problems.push('sales have ended: a room can no longer be opened');
-  if (p.paymentToken && getAddress(p.paymentToken) !== NATIVE_TOKEN) problems.push('rooms support BNB-priced and free events only');
   return problems;
 }
 
@@ -201,12 +209,15 @@ function toRoom(roomId: bigint, r: {
   pricePerSeat: bigint;
   members: readonly Address[];
   states: readonly number[];
+  paymentToken: Address;
+  tokens: readonly Address[];
 }, now: number): Room {
   const status = ROOM_STATUS[r.status] ?? 'None';
   const members = r.members.map((address, i) => ({
     address: getAddress(address),
     state: MEMBER_STATE[r.states[i] ?? 0] ?? 'None',
     isHost: i === 0,
+    token: getAddress(r.tokens[i] ?? NATIVE_TOKEN),
   }));
   const expiresAt = Number(r.expiresAt);
   const room: Room = {
@@ -221,6 +232,8 @@ function toRoom(roomId: bigint, r: {
     channelLabel: channelLabel(r.channel),
     firstTicketId: r.firstTicketId === 0n ? null : r.firstTicketId,
     pricePerSeat: r.pricePerSeat,
+    paymentToken: getAddress(r.paymentToken),
+    anyUsd: isAnyUsd(r.paymentToken),
     members,
     waitingFor: [],
     expired: status === 'Open' && now > expiresAt,
@@ -303,19 +316,30 @@ export function roomActions(room: Room, wallet: Address, canDissolveNow = false)
   return out;
 }
 
-/** Plain-language terms for a room preview (opening or joining). */
+/**
+ * Plain-language terms for a room preview (opening or joining). `p.token` is the coin this member
+ * pays with (needed for US-dollar events; defaults to the event's coin otherwise).
+ */
 export function roomRisks(
-  e: { price: bigint; returnFeeBps: number; returnDeadline: number; startsAt: number; settlesAt?: number; salesEnd: number; perWalletCap: number; token?: TokenInfo },
-  p: { role: 'host' | 'friend'; size: number; expiresAt: number },
+  e: { price: bigint; returnFeeBps: number; returnDeadline: number; startsAt: number; settlesAt?: number; salesEnd: number; perWalletCap: number; token?: TokenInfo; paymentToken?: Address },
+  p: { role: 'host' | 'friend'; size: number; expiresAt: number; token?: TokenInfo },
 ): string[] {
-  const token = e.token ?? BNB_TOKEN;
+  const anyUsd = (e.paymentToken !== undefined && isAnyUsd(e.paymentToken)) || (e.token !== undefined && isAnyUsd(e.token.address));
+  const coin = p.token ?? (anyUsd ? undefined : (e.token ?? BNB_TOKEN));
   const out = [
     e.price === 0n
       ? 'Free event: no payment, only gas.'
-      : `You pay your own share now: ${formatAmount(e.price, token)}. Every friend pays their own share from their own wallet; nobody pays for anyone else.`,
+      : `You pay your own share now: ${formatPayment(e.price, coin ?? USD_PRICE)}. Every friend pays their own share from their own wallet; nobody pays for anyone else.`,
     `All ${p.size} people get a ticket at once when the last friend joins, or nobody does: if the room has not filled by ${isoTime(p.expiresAt)} it can be dissolved and everyone who paid claims a full refund (claimRoomRefund).`,
     `Your seat in the room counts against your per-wallet cap (${e.perWalletCap}) while the room is open.`,
   ];
+  if (e.price > 0n && anyUsd && !coin) {
+    out.push(`Priced in US dollars: each member picks which accepted stablecoin pays their share (${formatUsd(e.price)} is ${formatUsd(e.price).slice(1)} units of the coin they pick).`);
+  }
+  if (e.price > 0n && coin && !coin.native) {
+    out.push(`Approve exactly ${formatAmount(e.price, coin)} to ZyloRooms first (an exact amount, never unlimited), or the ${p.role === 'host' ? 'open' : 'join'} reverts.`);
+    out.push(`If you leave or the room is dissolved, your share comes back in ${coin.symbol}; a ticket's later return or cancellation refund is also paid in ${coin.symbol}.`);
+  }
   if (p.role === 'friend') out.push('Before the room fills you can leave it and get your share back at once.');
   else out.push('As the host you cannot leave, but you can dissolve the room while it is open.');
   out.push('The last person to join pays a little more gas: that transaction issues every ticket.');
@@ -336,36 +360,67 @@ export interface RoomQuote {
   name: string;
   price: bigint;
   paymentToken: Address;
+  token?: TokenInfo;
 }
 
-/** Host opens a room and pays their own share (msg.value = event price). */
+function shareText(price: bigint, coin: TokenInfo | undefined): string {
+  if (price === 0n) return 'free (gas only)';
+  return coin ? `paying your share ${formatPayment(price, coin)}` : `paying your share of ${price} token units`;
+}
+
+/**
+ * Host opens a room and pays their own share: openRoom, or openRoomWithToken when the event is
+ * ANY_USD or a `token` is given (ANY_USD needs one). BNB goes in msg.value; an ERC-20 needs an
+ * exact prior approve to ZyloRooms (planPayment / prepareApprove with spender t.rooms).
+ */
 export function prepareOpenRoom(
   t: BookingTarget,
-  p: { event: RoomQuote; friends: readonly Address[]; expiresAt?: number; channel: string },
+  p: { event: RoomQuote; friends: readonly Address[]; expiresAt?: number; channel: string; token?: TokenInfo },
 ): PreparedCall {
-  if (getAddress(p.event.paymentToken) !== NATIVE_TOKEN) throw new Error('rooms support BNB-priced and free events only');
   const friends = p.friends.map((f) => getAddress(f));
   if (friends.length < 1 || friends.length > MAX_ROOM_SIZE - 1) throw new Error(`invite 1-${MAX_ROOM_SIZE - 1} friends`);
+  if (isAnyUsd(p.event.paymentToken) && !p.token) {
+    throw new Error(`Pick which stablecoin pays your share: event #${p.event.eventId} is priced in US dollars (${formatUsd(p.event.price)} per seat).`);
+  }
+  if (p.token) assertPaymentToken(p.event, p.token);
   const channel = channelId(p.channel);
   const expiresAt = BigInt(p.expiresAt ?? 0);
-  const share = p.event.price === 0n ? 'free (gas only)' : `paying your share ${formatAmount(p.event.price)}`;
-  return roomsCall(
-    t,
-    encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'openRoom', args: [p.event.eventId, friends, expiresAt, channel] }),
-    `ZyloRooms.openRoom — room of ${friends.length + 1} for "${sanitizeText(p.event.name, 96)}" (event #${p.event.eventId}) with ${friends.join(', ')}, ${share}; expires ${expiresAt === 0n ? 'in 24 h or at the end of sales' : isoTime(expiresAt)}`,
-    p.event.price,
-  );
+  const native = p.token ? p.token.native : getAddress(p.event.paymentToken) === NATIVE_TOKEN;
+  const coin = p.token ?? p.event.token ?? (native ? BNB_TOKEN : undefined);
+  const what = `room of ${friends.length + 1} for "${sanitizeText(p.event.name, 96)}" (event #${p.event.eventId}) with ${friends.join(', ')}, ${shareText(p.event.price, coin)}; expires ${expiresAt === 0n ? 'in 24 h or at the end of sales' : isoTime(expiresAt)}`;
+  const value = native ? p.event.price : 0n;
+  return p.token
+    ? roomsCall(
+        t,
+        encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'openRoomWithToken', args: [p.event.eventId, friends, expiresAt, channel, getAddress(p.token.address)] }),
+        `ZyloRooms.openRoomWithToken — ${what}`,
+        value,
+      )
+    : roomsCall(t, encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'openRoom', args: [p.event.eventId, friends, expiresAt, channel] }), `ZyloRooms.openRoom — ${what}`, value);
 }
 
-/** Invited friend joins and pays their own share (msg.value = room.pricePerSeat). */
-export function prepareJoinRoom(t: BookingTarget, room: Pick<Room, 'roomId' | 'pricePerSeat' | 'eventId'> & { eventName?: string }): PreparedCall {
-  const share = room.pricePerSeat === 0n ? 'free (gas only)' : `paying your share ${formatAmount(room.pricePerSeat)}`;
-  return roomsCall(
-    t,
-    encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'joinRoom', args: [room.roomId] }),
-    `ZyloRooms.joinRoom — join room #${room.roomId} for ${room.eventName ? `"${sanitizeText(room.eventName, 96)}" ` : ''}(event #${room.eventId}), ${share}`,
-    room.pricePerSeat,
-  );
+/**
+ * Invited friend joins and pays their own share: joinRoom, or joinRoomWithToken when the room is
+ * ANY_USD or a `token` is given (ANY_USD needs one). BNB goes in msg.value (room.pricePerSeat); an
+ * ERC-20 needs an exact prior approve to ZyloRooms. A room without paymentToken is taken as BNB.
+ */
+export function prepareJoinRoom(
+  t: BookingTarget,
+  room: Pick<Room, 'roomId' | 'pricePerSeat' | 'eventId'> & { eventName?: string; paymentToken?: Address },
+  token?: TokenInfo,
+): PreparedCall {
+  const paymentToken = room.paymentToken ?? NATIVE_TOKEN;
+  if (isAnyUsd(paymentToken) && !token) {
+    throw new Error(`Pick which stablecoin pays your share: room #${room.roomId} is priced in US dollars (${formatUsd(room.pricePerSeat)} per seat).`);
+  }
+  if (token) assertPaymentToken({ eventId: room.eventId, paymentToken }, token);
+  const native = token ? token.native : getAddress(paymentToken) === NATIVE_TOKEN;
+  const coin = token ?? (native ? BNB_TOKEN : undefined);
+  const what = `join room #${room.roomId} for ${room.eventName ? `"${sanitizeText(room.eventName, 96)}" ` : ''}(event #${room.eventId}), ${shareText(room.pricePerSeat, coin)}`;
+  const value = native ? room.pricePerSeat : 0n;
+  return token
+    ? roomsCall(t, encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'joinRoomWithToken', args: [room.roomId, getAddress(token.address)] }), `ZyloRooms.joinRoomWithToken — ${what}`, value)
+    : roomsCall(t, encodeFunctionData({ abi: zyloRoomsAbi, functionName: 'joinRoom', args: [room.roomId] }), `ZyloRooms.joinRoom — ${what}`, value);
 }
 
 export function prepareLeaveRoom(t: BookingTarget, roomId: bigint | number | string, info: { refund?: string } = {}): PreparedCall {
@@ -401,16 +456,22 @@ export interface OpenRoomPreflight extends PreflightResult {
   roomId?: bigint;
 }
 
-/** prepareOpenRoom + eth_call from the host: explains rejections (not enough seats, cap, no Agent ID...). */
+/**
+ * prepareOpenRoom + eth_call from the host: explains rejections (not enough seats, cap, no Agent
+ * ID...). With an ERC-20 the approve to ZyloRooms must already be confirmed.
+ */
 export async function simulateOpenRoom(
   client: PublicClient,
   t: BookingTarget,
-  p: { from: Address; event: RoomQuote; friends: readonly Address[]; expiresAt?: number; channel: string },
+  p: { from: Address; event: RoomQuote; friends: readonly Address[]; expiresAt?: number; channel: string; token?: TokenInfo },
 ): Promise<OpenRoomPreflight> {
   const call = prepareOpenRoom(t, p);
   const res = await simulateCall(client, call, p.from);
   if (!res.ok || !res.returnData || res.returnData === '0x') return { ...res, call };
-  return { ...res, call, roomId: decodeFunctionResult({ abi: zyloRoomsAbi, functionName: 'openRoom', data: res.returnData }) };
+  const roomId = p.token
+    ? decodeFunctionResult({ abi: zyloRoomsAbi, functionName: 'openRoomWithToken', data: res.returnData })
+    : decodeFunctionResult({ abi: zyloRoomsAbi, functionName: 'openRoom', data: res.returnData });
+  return { ...res, call, roomId };
 }
 
 /** Room id from a decoded receipt (RoomOpened / RoomJoined / RoomFilled ...). */
@@ -419,9 +480,17 @@ export function roomIdFromEvents(events: DecodedEvent[]): bigint | null {
   return null;
 }
 
-/** Share-sheet text for inviting friends (data only: the deep link and the CLI command). */
-export function roomInviteText(room: Pick<Room, 'roomId' | 'expiresAt' | 'pricePerSeat' | 'size'>, eventName: string): string {
-  const price = room.pricePerSeat === 0n ? 'free' : `${formatAmount(room.pricePerSeat)} each`;
+/**
+ * Share-sheet text for inviting friends (data only: the deep link and the CLI command). `token`
+ * formats the price (default: USD for US-dollar rooms, else BNB).
+ */
+export function roomInviteText(
+  room: Pick<Room, 'roomId' | 'expiresAt' | 'pricePerSeat' | 'size'> & { anyUsd?: boolean },
+  eventName: string,
+  token?: TokenInfo,
+): string {
+  const unit = token ?? (room.anyUsd ? USD_PRICE : BNB_TOKEN);
+  const price = room.pricePerSeat === 0n ? 'free' : `${formatAmount(room.pricePerSeat, unit)} each${room.anyUsd ? ', in any accepted USD stablecoin' : ''}`;
   return (
     `Join my Zylo room for "${sanitizeText(eventName, 96)}" (${room.size} seats, ${price}) before ${isoTime(room.expiresAt)}. ` +
     `Everyone pays their own share from their own wallet; if the room doesn't fill, everyone gets a full refund. ` +

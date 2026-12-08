@@ -36,7 +36,7 @@ contract ZyloBookingTokenTest is ZyloBookingBase {
 
         // Burning through transfer-to-zero is not a backdoor around the return flow.
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721InvalidReceiver.selector, address(0)));
+        vm.expectRevert(ZyloBooking.TicketsNonTransferable.selector);
         booking.transferFrom(alice, address(0), 1);
 
         assertEq(booking.ownerOf(1), alice);
@@ -55,6 +55,11 @@ contract ZyloBookingTokenTest is ZyloBookingBase {
         vm.stopPrank();
         assertEq(booking.getApproved(1), address(0));
         assertFalse(booking.isApprovedForAll(alice, bob));
+        // Unknown tickets still read as unknown.
+        vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, 99));
+        booking.getApproved(99);
+        vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, 99));
+        booking.approve(address(0), 99);
     }
 
     function test_lockedAndInterfaces() public {

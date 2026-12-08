@@ -6,7 +6,8 @@ import { Countdown } from '../../components/Countdown';
 import { Cover } from '../../components/Cover';
 import { Screen } from '../../components/Screen';
 import { Button, Card, Chip, EmptyState, Icon, ListGroup, ListRow, Loading, Note, SectionTitle, Txt } from '../../components/ui';
-import { formatBnb, formatDateTime, formatLongDate, formatTime, parseId, percent, shortAddress } from '../../lib/format';
+import { formatDateTime, formatLongDate, formatTime, parseId, percent, shortAddress } from '../../lib/format';
+import { money } from '../../lib/money';
 import { useNow } from '../../state/chain';
 import { useHandoff } from '../../state/handoff';
 import { useEvent, useTickets } from '../../state/queries';
@@ -55,6 +56,8 @@ export default function TicketScreen() {
   const active = t.status === 'Active';
   const returnsOpen = active && !canceled && now <= t.returnsCloseAt && t.canReturn;
   const canAct = session.signedIn;
+  // Returns and refunds go back in the coin the ticket was paid with.
+  const coin = t.paidToken;
 
   const statusText =
     t.status === 'Redeemed' ? 'Checked in' : t.status === 'Returned' ? 'Returned' : t.status === 'Refunded' ? 'Refunded' : canceled ? 'Event canceled' : 'Active';
@@ -70,7 +73,7 @@ export default function TicketScreen() {
         onPress={() => router.push({ pathname: '/checkin', params: { ticket: String(t.ticketId) } })}
       />
     ) : canAct && active && canceled && e ? (
-      <Button title={`Claim 100% refund${e.price > 0n ? ` · ${formatBnb(e.price)}` : ''}`} size="lg" full onPress={() => handoff.open(refundAction(t.ticketId, e, wallet))} />
+      <Button title={`Claim 100% refund${e.price > 0n ? ` · ${money(e.price, coin)}` : ''}`} size="lg" full onPress={() => handoff.open(refundAction(t.ticketId, e, wallet, coin))} />
     ) : null;
 
   return (
@@ -93,6 +96,11 @@ export default function TicketScreen() {
             {formatTime(t.startsAt)}
             {e?.venue ? ` · ${e.venue}` : ''}
           </Txt>
+          {!coin.native && t.price > 0n && (
+            <Txt variant="small" style={{ marginTop: 6, color: color.text }}>
+              {t.paymentNote}
+            </Txt>
+          )}
           <Txt variant="small" style={{ marginTop: 6 }}>
             Held by {shortAddress(wallet, 6)}. Only this wallet can attend or return it.
           </Txt>
@@ -102,8 +110,12 @@ export default function TicketScreen() {
       <View style={{ gap: space.md, marginTop: space.xl }}>
         {t.status === 'Redeemed' && <Note tone="ok" icon="check-circle" title="You’re checked in">This ticket was used at the door. Enjoy the event.</Note>}
         {t.status === 'Returned' && <Note tone="info" title="Returned">You returned this ticket and the seat went back to the line.</Note>}
-        {t.status === 'Refunded' && <Note tone="info" title="Refunded">The event was canceled and this ticket was refunded in full.</Note>}
-        {active && canceled && <Note tone="bad" title="The event was canceled">This ticket gets 100% back, no fee. Claim it from your wallet below.</Note>}
+        {t.status === 'Refunded' && (
+          <Note tone="info" title="Refunded">{`The event was canceled and this ticket was refunded in full${!coin.native && t.price > 0n ? ` in ${coin.symbol}` : ''}.`}</Note>
+        )}
+        {active && canceled && (
+          <Note tone="bad" title="The event was canceled">{`This ticket gets 100% back${!coin.native && t.price > 0n ? ` in ${coin.symbol}` : ''}, no fee. Claim it from your wallet below.`}</Note>
+        )}
         {!canAct && active && (
           <Note tone="warn" title="This phone isn’t linked" action={<Button size="sm" variant="secondary" title="Link phone" onPress={() => router.push('/link')} />}>
             Link this phone to return the ticket or check in.
@@ -117,12 +129,14 @@ export default function TicketScreen() {
           {returnsOpen ? (
             <Card style={{ gap: space.md }}>
               <ListGroup style={{ backgroundColor: 'transparent', borderWidth: 0 }}>
-                <ListRow label="You get back" value={e.price === 0n ? 'Nothing (free ticket)' : formatBnb(e.refundOnReturn)} tone="ok" />
-                <ListRow label="Return fee" value={e.price === 0n || e.returnFeeBps === 0 ? 'None' : `${formatBnb(e.price - e.refundOnReturn)} (${percent(e.returnFeeBps)})`} />
+                <ListRow label="You get back" value={e.price === 0n ? 'Nothing (free ticket)' : money(e.refundOnReturn, coin)} tone="ok" />
+                <ListRow label="Return fee" value={e.price === 0n || e.returnFeeBps === 0 ? 'None' : `${money(e.price - e.refundOnReturn, coin)} (${percent(e.returnFeeBps)})`} />
                 <ListRow label="Returns close" value={formatDateTime(t.returnsCloseAt)} right={<Countdown until={t.returnsCloseAt} style={{ color: color.textMuted, fontSize: 13 }} expired="closed" />} />
               </ListGroup>
-              <Txt variant="small">Returning is final. The seat goes to the next wallet on the waitlist, or back on sale.</Txt>
-              {canAct && <Button title="Return this ticket" variant="secondary" icon="corner-down-left" onPress={() => handoff.open(returnAction(t.ticketId, e, wallet))} />}
+              <Txt variant="small">
+                {`Returning is final. The seat goes to the next wallet on the waitlist, or back on sale.${e.price > 0n && !coin.native ? ` Your refund comes back in ${coin.symbol}.` : ''}`}
+              </Txt>
+              {canAct && <Button title="Return this ticket" variant="secondary" icon="corner-down-left" onPress={() => handoff.open(returnAction(t.ticketId, e, wallet, coin))} />}
             </Card>
           ) : (
             <Note tone="info" icon="lock" title="Returns are closed">

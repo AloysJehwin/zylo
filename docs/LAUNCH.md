@@ -18,7 +18,7 @@ typed confirmation; nothing in this list moves money without you typing it.
 | 11 | Sign in to the console with your Agentic Wallet: it shows a one-time code, you run `zylo signin --nonce <code>` (or ask your assistant) and paste the result | you + Claude | console → Sign in | free (a signature, no transaction) |
 | 12 | Create the real event in the console (a genuine event you run; free tickets recommended so guests pay only gas). The console prepares it; your assistant or the CLI sends it | you + Claude | console → Create event | ≈ ₹1 |
 | 13 | Add door staff: grant a scanner wallet (or use your own wallet at the door) | you | console → event → Door staff, or `zylo organizer grant-scanner <wallet>` | ≈ ₹0.1 |
-| 14 | Invite genuine guests. Each needs an Agent ID, Developer Mode and a little BNB for gas. They open the guest app link, enter their wallet, book alone or in a room, and can link their phone for door check-in | you | guest app link, `docs/GUEST_GUIDE.md` | guests' gas |
+| 14 | Invite genuine guests. Each needs an Agent ID, Developer Mode and a little BNB for gas (plus the ticket price in BNB or, for a dollar-priced event, in any accepted stablecoin). They open the guest app link, enter their wallet, book alone or in a room, and can link their phone for door check-in | you | guest app link, `docs/GUEST_GUIDE.md` | guests' gas |
 | 15 | Event day: door staff signs in to the console and opens **Door**; guests show their phone's answer to the challenge | you | console → Door | ≈ ₹0.1 per check-in |
 | 16 | Submit: website URLs (console + guest app), verified contract addresses, Agent ID usage description, repo | you | hackathon form | free |
 
@@ -31,8 +31,10 @@ Expo account you create yourself).
 - **Admin = deployer wallet.** It only approves and revokes organizers; it has no path to
   anyone's money. Ownership can later move to another wallet with
   `scripts/zylo-admin.sh bsc transfer-admin <wallet>` (two-step: the new owner accepts).
-- **Payments:** native BNB, plus free events. No ERC-20 is allowlisted unless `PAYMENT_TOKENS`
-  is set at deploy time (it can't be changed afterwards).
+- **Payments:** native BNB, free events, and events priced in US dollars that guests pay with
+  USDT, USDC, USD1 or FDUSD (whichever they hold; see `docs/STABLECOINS.md`). The stablecoin
+  list is fixed at deploy time (`USD_STABLECOINS`, defaulting to those four on mainnet) and
+  can't be changed afterwards. Any other ERC-20 needs `PAYMENT_TOKENS` at deploy time.
 - **Identity:** per Agent ID wallet. The registry is not enumerable, so there is no token-id
   based identity to key on.
 

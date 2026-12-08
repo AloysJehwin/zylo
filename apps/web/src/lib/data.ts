@@ -1,8 +1,9 @@
 /**
  * Console reads. Wherever the SDK browser entry covers a read it is used directly (events,
- * tickets, channels, settlement, withdrawable); this module only adds what a console page needs
- * on top: display details, the guest ledger with channel + room per ticket, rooms per event,
- * door staff, and the sign-in role check.
+ * tickets, channels, settlement, withdrawable, accepted stablecoins, proceeds per coin); this
+ * module only adds what a console page needs on top: display details, the guest ledger with
+ * channel + room + coin per ticket, payouts per coin, rooms per event, door staff, and the
+ * sign-in role check.
  */
 import {
   chainNow,
@@ -15,7 +16,9 @@ import {
   getChannelStats,
   getEvent,
   getTicket,
+  getUsdStablecoins,
   getWithdrawable,
+  getWithdrawableByToken,
   isScanner,
   listEvents,
   operatorRegistryAbi,
@@ -29,13 +32,15 @@ import {
   type BookingEvent,
   type BookingTarget,
   type TicketStatusName,
+  type TokenInfo,
+  type WithdrawableByToken,
 } from './sdk.ts';
 import { getAbiItem, getAddress, hexToBigInt, type Address, type Hex } from 'viem';
 import { publicClient } from './chain.ts';
 import { deployment, KNOWN_CHANNELS, network } from './config.ts';
 import { isThemeId, themeForSeed, type ThemeId } from './themes.ts';
 
-export type { BookingEvent, TicketStatusName };
+export type { BookingEvent, TicketStatusName, TokenInfo };
 
 export function requireDeployment() {
   if (!deployment) throw new Error('Zylo is not deployed on this network yet.');
@@ -107,20 +112,73 @@ export async function readEventCount(): Promise<number> {
   return eventCount(publicClient, requireDeployment().booking);
 }
 
+/** One coin an event can hold: escrow, active tickets and what is withdrawable now in it. */
+export type CoinProceeds = WithdrawableByToken;
+
 export interface EventOverview {
   event: ZyloEvent;
+  /** total over every coin (ZyloBooking.withdrawable) */
   withdrawable: bigint;
+  /** per coin (paymentTokensOf); null on deployments from before stablecoin payments */
+  coins: CoinProceeds[] | null;
   channels: { label: string; bookings: number }[];
 }
 
 export async function readOverview(id: bigint): Promise<EventOverview> {
   const booking = requireDeployment().booking;
-  const [event, withdrawable, channels] = await Promise.all([
+  const [event, withdrawable, coins, channels] = await Promise.all([
     readEvent(id),
     getWithdrawable(publicClient, booking, id),
+    getWithdrawableByToken(publicClient, booking, id).catch(() => null),
     getChannelStats(publicClient, booking, id, KNOWN_CHANNELS.map((c) => c.label)),
   ]);
-  return { event, withdrawable, channels: channels.map((c) => ({ label: c.label, bookings: c.bookings })) };
+  return { event, withdrawable, coins, channels: channels.map((c) => ({ label: c.label, bookings: c.bookings })) };
+}
+
+// ------------------------------------------------------------------ coins
+
+/**
+ * The USD stablecoins this deployment accepts, in contract order (fixed at deployment; the SDK
+ * caches them). Rejects on deployments from before stablecoin payments.
+ */
+export function readUsdStablecoins(): Promise<TokenInfo[]> {
+  return getUsdStablecoins(publicClient, requireDeployment().booking);
+}
+
+/** Symbol of a coin address: BNB for address(0), else from `known` (the accepted stablecoins), else a short address. */
+export function coinSymbol(address: Address, known: readonly TokenInfo[] = []): string {
+  if (/^0x0{40}$/i.test(address)) return 'BNB';
+  return known.find((t) => t.address.toLowerCase() === address.toLowerCase())?.symbol ?? `${address.slice(0, 6)}…${address.slice(-4)}`;
+}
+
+const proceedsWithdrawn = getAbiItem({ abi: zyloBookingAbi, name: 'ProceedsWithdrawn' });
+const payoutCache = new Map<string, Promise<Map<string, bigint> | null>>();
+
+/**
+ * What the organizer has withdrawn from an event, per coin (lowercase address → amount), from
+ * ProceedsWithdrawn logs. Cached until `withdrawn` (the on-chain total) changes. null when the
+ * RPC refuses the log range.
+ */
+export function readPayoutsByCoin(eventId: bigint, withdrawn: bigint): Promise<Map<string, bigint> | null> {
+  const key = `${eventId}:${withdrawn}`;
+  const hit = payoutCache.get(key);
+  if (hit) return hit;
+  const d = requireDeployment();
+  const load = publicClient
+    .getLogs({ address: d.booking, event: proceedsWithdrawn, args: { eventId }, fromBlock: d.deployedAtBlock, toBlock: 'latest' })
+    .then((logs) => {
+      const out = new Map<string, bigint>();
+      for (const l of logs) {
+        const a = l.args as { amount?: bigint; paymentToken?: Address };
+        if (a.amount === undefined || !a.paymentToken) continue;
+        const k = a.paymentToken.toLowerCase();
+        out.set(k, (out.get(k) ?? 0n) + a.amount);
+      }
+      return out;
+    })
+    .catch(() => null);
+  payoutCache.set(key, load);
+  return load;
 }
 
 /** Phase used for chips and grouping (the SDK's saleState plus "started" / "ended"). */
@@ -186,6 +244,8 @@ export interface LedgerRow {
   roomId: bigint | null;
   /** how a redeemed ticket was checked in (from TicketRedeemed logs; null if unknown) */
   checkIn: { method: RedeemMethodName; scanner: Address } | null;
+  /** the coin the ticket was paid with; returns and refunds go back in it */
+  paidToken: TokenInfo;
 }
 
 /** Door-staff names for the contract's RedeemMethod. */
@@ -264,6 +324,7 @@ export async function readLedger(eventId: bigint, rooms: Room[] | null): Promise
       viaWaitlist: b?.viaWaitlist ?? false,
       roomId: roomOf(t.ticketId),
       checkIn: t.status === 'Redeemed' ? (redemptions?.get(t.ticketId) ?? null) : null,
+      paidToken: t.paidToken,
     };
   });
 }

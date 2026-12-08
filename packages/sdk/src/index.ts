@@ -6,6 +6,8 @@ export * from './calls.ts';
 export * from './baw.ts';
 export * from './receipts.ts';
 export * from './booking.ts';
+export * from './stablecoins.ts';
+export * from './payments.ts';
 export * from './checkin.ts';
 export * from './checkinKey.ts';
 export * from './rooms.ts';

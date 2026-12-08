@@ -130,15 +130,19 @@ contract ZyloBookingCreateTest is ZyloBookingBase {
     function test_constructorRejectsBadInputs() public {
         address[] memory none = new address[](0);
         vm.expectRevert(abi.encodeWithSelector(ZyloBooking.InvalidOperatorRegistry.selector, stranger));
-        new ZyloBooking(address(registry), stranger, address(0), none);
+        new ZyloBooking(address(registry), stranger, address(0), none, none);
 
         vm.expectRevert(abi.encodeWithSelector(AgentIdGated.InvalidRegistry.selector, stranger));
-        new ZyloBooking(stranger, address(ops), address(0), none);
+        new ZyloBooking(stranger, address(ops), address(0), none, none);
 
         address[] memory eoaToken = new address[](1);
         eoaToken[0] = stranger;
         vm.expectRevert(abi.encodeWithSelector(TokenPayments.TokenNotAllowed.selector, stranger));
-        new ZyloBooking(address(registry), address(ops), address(0), eoaToken);
+        new ZyloBooking(address(registry), address(ops), address(0), eoaToken, none);
+        // The ANY_USD marker is never a token.
+        eoaToken[0] = ANY_USD;
+        vm.expectRevert(abi.encodeWithSelector(TokenPayments.TokenNotAllowed.selector, ANY_USD));
+        new ZyloBooking(address(registry), address(ops), address(0), eoaToken, none);
     }
 
     function test_onlyOrganizerPauses() public {
@@ -210,7 +214,7 @@ contract ZyloBookingBookTest is ZyloBookingBase {
         vm.expectEmit(address(booking));
         emit ZyloBooking.Locked(2);
         vm.expectEmit(address(booking));
-        emit ZyloBooking.TicketsBooked(id, alice, SITE_A, 1, 2, 2 * PRICE, false);
+        emit ZyloBooking.TicketsBooked(id, alice, SITE_A, 1, 2, 2 * PRICE, false, NATIVE);
         vm.prank(alice);
         uint256 first = booking.book{value: 2 * PRICE}(id, 2, SITE_A);
 

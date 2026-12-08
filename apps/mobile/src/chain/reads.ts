@@ -2,7 +2,7 @@
  * Read-only chain access for the guest app, on top of the SDK browser entry. Everything read
  * from chain (names, details) is untrusted display data.
  */
-import { getAddress, zeroAddress, type Address } from 'viem';
+import { erc20Abi, getAddress, zeroAddress, type Address } from 'viem';
 import {
   canDissolve as sdkCanDissolve,
   chainNow,
@@ -15,6 +15,8 @@ import {
   listEvents,
   listTickets,
   openRoomOf as sdkOpenRoomOf,
+  paymentOptions,
+  paymentReadiness,
   roomsOf,
   zyloRoomsAbi,
   type BookingAllowance,
@@ -22,6 +24,7 @@ import {
   type MemberStateName,
   type Room,
   type TicketWithEvent,
+  type TokenInfo,
   type WaitlistInfo,
 } from '@zylo/sdk/browser';
 import { zyloBookingAbi } from '@zylo/sdk/abis';
@@ -150,12 +153,44 @@ export async function loadWaitlistEntries(events: EventView[], wallet: Address):
     .filter((x): x is { event: EventView; status: WaitlistInfo } => !!x.status && x.status.state !== 'None');
 }
 
+// ------------------------------------------------------------------ paying
+
+/**
+ * The coins a guest can pay this event with: BNB events → [BNB], a single-token event → [it],
+ * US-dollar events → the deployment's accepted stablecoins (fixed at deployment).
+ */
+export function loadPaymentOptions(e: Pick<EventView, 'paymentToken' | 'token'>): Promise<TokenInfo[]> {
+  return paymentOptions(publicClient, need().booking, e);
+}
+
+export interface CoinBalance {
+  token: TokenInfo;
+  balance: bigint;
+  /** what `spender` may take from the wallet now (BNB: unlimited, nothing to approve) */
+  allowance: bigint;
+}
+
+/** The wallet's balance of each coin, and what a Zylo contract (`spender`) may take of it. */
+export function loadCoinBalances(wallet: Address, tokens: readonly TokenInfo[], spender: Address): Promise<CoinBalance[]> {
+  return Promise.all(
+    tokens.map(async (token) => {
+      const r = await paymentReadiness(publicClient, { wallet, token, spender, amount: 0n });
+      return { token, balance: r.balance, allowance: r.allowance };
+    }),
+  );
+}
+
+/** ERC-20 allowance(owner, spender). */
+export function allowanceOf(token: Address, owner: Address, spender: Address): Promise<bigint> {
+  return publicClient.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [getAddress(owner), getAddress(spender)] });
+}
+
 // ------------------------------------------------------------------ rooms
 
 export type RoomView = Room;
 export type { MemberStateName };
 
-function roomsAddress(): Address {
+export function roomsAddress(): Address {
   const r = need().rooms;
   if (!r) throw new Error('Rooms are not available on this deployment yet.');
   return r;

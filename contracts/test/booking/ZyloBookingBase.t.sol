@@ -10,7 +10,8 @@ import {MockERC20, FeeOnTransferERC20} from "../../src/mocks/MockERC20.sol";
 
 /// @dev Shared fixture for every ZyloBooking test: a mock Agent ID registry (alice and bob hold
 ///      an Agent ID, mallory does not), an OperatorRegistry with one approved organizer, a
-///      booking contract that accepts BNB, a plain test stablecoin and a fee-on-transfer token,
+///      booking contract that accepts BNB, a plain test stablecoin and a fee-on-transfer token
+///      (single-token events), two 18-decimal USD stablecoins for ANY_USD events (usdt, usdc),
 ///      and the ZyloRooms contract it trusts (deployed right after it, at a predicted address).
 abstract contract ZyloBookingBase is ZyloTestBase {
     OperatorRegistry internal ops;
@@ -18,6 +19,8 @@ abstract contract ZyloBookingBase is ZyloTestBase {
     ZyloRooms internal rooms;
     MockERC20 internal usd;
     FeeOnTransferERC20 internal feeToken;
+    MockERC20 internal usdt; // ANY_USD stablecoin
+    MockERC20 internal usdc; // ANY_USD stablecoin
 
     address internal organizer = makeAddr("organizer");
     address internal rival = makeAddr("rivalOrganizer"); // approved, but not this event's organizer
@@ -30,6 +33,8 @@ abstract contract ZyloBookingBase is ZyloTestBase {
     bytes32 internal constant ASSISTANT = keccak256("claude-mcp");
 
     address internal constant NATIVE = address(0);
+    address internal constant ANY_USD = 0x0000000000000000000000000000000000555344;
+    uint128 internal constant USD_PRICE = 5e18; // $5
     uint128 internal constant PRICE = 0.01 ether;
     uint16 internal constant FEE_BPS = 500; // 5 %
     bytes32 internal constant SCANNER_ROLE = keccak256("SCANNER");
@@ -45,11 +50,16 @@ abstract contract ZyloBookingBase is ZyloTestBase {
         ops = new OperatorRegistry(admin);
         usd = new MockERC20("Test USD", "tUSD", 18);
         feeToken = new FeeOnTransferERC20();
+        usdt = new MockERC20("Test USDT", "USDT", 18);
+        usdc = new MockERC20("Test USDC", "USDC", 18);
         address[] memory tokens = new address[](2);
         tokens[0] = address(usd);
         tokens[1] = address(feeToken);
+        address[] memory coins = new address[](2);
+        coins[0] = address(usdt);
+        coins[1] = address(usdc);
         address predictedRooms = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
-        booking = new ZyloBooking(address(registry), address(ops), predictedRooms, tokens);
+        booking = new ZyloBooking(address(registry), address(ops), predictedRooms, tokens, coins);
         rooms = new ZyloRooms(address(booking));
         assertEq(address(rooms), predictedRooms, "rooms address predicted");
 
@@ -64,6 +74,8 @@ abstract contract ZyloBookingBase is ZyloTestBase {
         vm.label(address(booking), "ZyloBooking");
         vm.label(address(rooms), "ZyloRooms");
         vm.label(address(ops), "OperatorRegistry");
+        vm.label(address(usdt), "USDT");
+        vm.label(address(usdc), "USDC");
     }
 
     // ------------------------------------------------------------ event helpers
@@ -122,6 +134,16 @@ abstract contract ZyloBookingBase is ZyloTestBase {
         return _create(p);
     }
 
+    /// @dev Priced in US dollars ($5): guests pick usdt or usdc.
+    function _createAnyUsd(uint32 capacity, uint16 cap) internal returns (uint256) {
+        ZyloBooking.EventParams memory p = _params();
+        p.paymentToken = ANY_USD;
+        p.price = USD_PRICE;
+        p.capacity = capacity;
+        p.perWalletCap = cap;
+        return _create(p);
+    }
+
     function _info(uint256 eventId) internal view returns (ZyloBooking.EventInfo memory) {
         return booking.getEvent(eventId);
     }
@@ -158,12 +180,14 @@ abstract contract ZyloBookingBase is ZyloTestBase {
         return _bookVia(who, eventId, quantity, SITE_A);
     }
 
-    /// @dev Books paying exactly the price, in BNB or (after approving) in the event's ERC-20.
+    /// @dev Books paying exactly the price, in BNB or (after approving) in the event's ERC-20;
+    ///      ANY_USD events are paid in usdt.
     function _bookVia(address who, uint256 eventId, uint256 quantity, bytes32 channel)
         internal
         returns (uint256 firstTicketId)
     {
         ZyloBooking.EventInfo memory e = _info(eventId);
+        if (e.paymentToken == ANY_USD) return _bookWith(who, eventId, quantity, address(usdt), channel);
         uint256 total = uint256(e.price) * quantity;
         if (e.paymentToken == NATIVE) {
             vm.prank(who);
@@ -174,6 +198,31 @@ abstract contract ZyloBookingBase is ZyloTestBase {
         MockERC20(e.paymentToken).approve(address(booking), total);
         firstTicketId = booking.book(eventId, quantity, channel);
         vm.stopPrank();
+    }
+
+    /// @dev `bookWithToken`, paying exactly the price in `token` (minted and approved first; BNB
+    ///      as value).
+    function _bookWith(address who, uint256 eventId, uint256 quantity, address token, bytes32 channel)
+        internal
+        returns (uint256 firstTicketId)
+    {
+        uint256 total = uint256(_info(eventId).price) * quantity;
+        if (token == NATIVE) {
+            vm.prank(who);
+            return booking.bookWithToken{value: total}(eventId, quantity, channel, token);
+        }
+        MockERC20(token).mint(who, total);
+        vm.startPrank(who);
+        MockERC20(token).approve(address(booking), total);
+        firstTicketId = booking.bookWithToken(eventId, quantity, channel, token);
+        vm.stopPrank();
+    }
+
+    function _bookWith(address who, uint256 eventId, uint256 quantity, address token)
+        internal
+        returns (uint256)
+    {
+        return _bookWith(who, eventId, quantity, token, SITE_A);
     }
 
     function _return(address who, uint256 ticketId) internal returns (uint256 refund) {
@@ -239,6 +288,32 @@ abstract contract ZyloBookingBase is ZyloTestBase {
             e.capacity,
             "held + reserved + room seats <= capacity"
         );
+        _assertCoinBooks(eventId);
+    }
+
+    /// @dev The per-coin escrow and active counts add up to the event totals, and the event's
+    ///      withdrawable total is the sum of its per-coin amounts.
+    function _assertCoinBooks(uint256 eventId) internal view {
+        ZyloBooking.EventInfo memory e = _info(eventId);
+        address[] memory coins = booking.paymentTokensOf(eventId);
+        uint256 escrow;
+        uint256 active;
+        uint256 withdrawable;
+        for (uint256 i; i < coins.length; ++i) {
+            escrow += booking.escrowOf(eventId, coins[i]);
+            active += booking.activeOf(eventId, coins[i]);
+            withdrawable += booking.withdrawableIn(eventId, coins[i]);
+            if (e.canceled || block.timestamp < booking.settlesAt(eventId)) {
+                assertGe(
+                    booking.escrowOf(eventId, coins[i]),
+                    booking.activeOf(eventId, coins[i]) * e.price,
+                    "each coin covers its own refunds"
+                );
+            }
+        }
+        assertEq(escrow, e.escrow, "sum escrowOf == escrow");
+        assertEq(active, e.active, "sum activeOf == active");
+        assertEq(withdrawable, booking.withdrawable(eventId), "withdrawable == sum withdrawableIn");
     }
 
     /// @dev When the event's proceeds unlock (mirror of ZyloBooking.settlesAt, for assertions).

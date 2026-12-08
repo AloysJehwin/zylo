@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {ZyloBookingBase} from "./ZyloBookingBase.t.sol";
 import {ZyloBooking} from "../../src/booking/ZyloBooking.sol";
 import {ZyloRooms} from "../../src/booking/ZyloRooms.sol";
+import {MockERC20} from "../../src/mocks/MockERC20.sol";
 
 /// @dev Room helpers on top of the booking fixture. carol, dave, erin and frank hold Agent IDs
 ///      (like alice and bob); mallory does not.
@@ -45,19 +46,80 @@ abstract contract ZyloRoomsBase is ZyloBookingBase {
         return _open(host, eventId, friends, 0);
     }
 
+    /// @dev Opens paying the host's share in the event's coin (usdt for ANY_USD events).
     function _open(address host, uint256 eventId, address[] memory friends, uint64 expiresAt)
         internal
         returns (uint256 roomId)
     {
+        address token = _info(eventId).paymentToken;
+        if (token == ANY_USD) return _openWith(host, eventId, friends, address(usdt), expiresAt);
         uint256 price = _price(eventId);
+        if (token == NATIVE) {
+            vm.prank(host);
+            return rooms.openRoom{value: price}(eventId, friends, expiresAt, ROOM_CHANNEL);
+        }
+        _fund(host, token, price);
         vm.prank(host);
-        roomId = rooms.openRoom{value: price}(eventId, friends, expiresAt, ROOM_CHANNEL);
+        roomId = rooms.openRoom(eventId, friends, expiresAt, ROOM_CHANNEL);
     }
 
+    /// @dev `openRoomWithToken`, paying the host's share in `token`.
+    function _openWith(
+        address host,
+        uint256 eventId,
+        address[] memory friends,
+        address token,
+        uint64 expiresAt
+    ) internal returns (uint256 roomId) {
+        uint256 price = _price(eventId);
+        if (token == NATIVE) {
+            vm.prank(host);
+            return rooms.openRoomWithToken{value: price}(eventId, friends, expiresAt, ROOM_CHANNEL, token);
+        }
+        _fund(host, token, price);
+        vm.prank(host);
+        roomId = rooms.openRoomWithToken(eventId, friends, expiresAt, ROOM_CHANNEL, token);
+    }
+
+    function _openWith(address host, uint256 eventId, address[] memory friends, address token)
+        internal
+        returns (uint256)
+    {
+        return _openWith(host, eventId, friends, token, 0);
+    }
+
+    /// @dev Joins paying in the room's event coin (usdt for ANY_USD rooms).
     function _joinRoom(address who, uint256 roomId) internal {
-        uint256 price = rooms.getRoom(roomId).pricePerSeat;
+        ZyloRooms.RoomInfo memory r = rooms.getRoom(roomId);
+        if (r.paymentToken == ANY_USD) return _joinRoomWith(who, roomId, address(usdt));
+        if (r.paymentToken == NATIVE) {
+            vm.prank(who);
+            rooms.joinRoom{value: r.pricePerSeat}(roomId);
+            return;
+        }
+        _fund(who, r.paymentToken, r.pricePerSeat);
         vm.prank(who);
-        rooms.joinRoom{value: price}(roomId);
+        rooms.joinRoom(roomId);
+    }
+
+    /// @dev `joinRoomWithToken`, paying in `token`.
+    function _joinRoomWith(address who, uint256 roomId, address token) internal {
+        uint256 price = rooms.getRoom(roomId).pricePerSeat;
+        if (token == NATIVE) {
+            vm.prank(who);
+            rooms.joinRoomWithToken{value: price}(roomId, token);
+            return;
+        }
+        _fund(who, token, price);
+        vm.prank(who);
+        rooms.joinRoomWithToken(roomId, token);
+    }
+
+    /// @dev Mints `amount` of a mock coin to `who` and approves exactly that to ZyloRooms.
+    function _fund(address who, address token, uint256 amount) internal {
+        MockERC20(token).mint(who, amount);
+        vm.prank(who);
+        MockERC20(token).approve(address(rooms), amount);
     }
 
     function _leaveRoom(address who, uint256 roomId) internal returns (uint256 refund) {
@@ -75,21 +137,31 @@ abstract contract ZyloRoomsBase is ZyloBookingBase {
         amount = rooms.claimRoomRefund(roomId);
     }
 
-    /// @dev BNB the rooms contract owes: deposits of paid members of open rooms, and unclaimed
-    ///      refunds of dissolved rooms.
-    function _roomDepositsOwed() internal view returns (uint256 owed) {
+    /// @dev What the rooms contract owes in `coin` (address(0) = BNB): deposits of paid members
+    ///      of open rooms, and unclaimed refunds of dissolved rooms, paid in that coin.
+    function _roomDepositsOwed(address coin) internal view returns (uint256 owed) {
         uint256 n = rooms.roomCount();
         for (uint256 id_ = 1; id_ <= n; ++id_) {
             ZyloRooms.RoomInfo memory r = rooms.getRoom(id_);
             if (r.status == ZyloRooms.RoomStatus.Filled) continue;
             for (uint256 i; i < r.states.length; ++i) {
-                if (r.states[i] == ZyloRooms.MemberState.Joined) owed += r.pricePerSeat;
+                if (r.states[i] == ZyloRooms.MemberState.Joined && r.tokens[i] == coin) {
+                    owed += r.pricePerSeat;
+                }
             }
         }
     }
 
+    function _roomDepositsOwed() internal view returns (uint256) {
+        return _roomDepositsOwed(NATIVE);
+    }
+
+    /// @dev Every unit ZyloRooms holds, per coin, is a deposit someone can still get back.
     function _assertRoomSolvent() internal view {
-        assertEq(address(rooms).balance, _roomDepositsOwed(), "room deposits == ZyloRooms balance");
+        assertEq(address(rooms).balance, _roomDepositsOwed(NATIVE), "room deposits == ZyloRooms BNB balance");
+        assertEq(usd.balanceOf(address(rooms)), _roomDepositsOwed(address(usd)), "room deposits: usd");
+        assertEq(usdt.balanceOf(address(rooms)), _roomDepositsOwed(address(usdt)), "room deposits: usdt");
+        assertEq(usdc.balanceOf(address(rooms)), _roomDepositsOwed(address(usdc)), "room deposits: usdc");
     }
 }
 

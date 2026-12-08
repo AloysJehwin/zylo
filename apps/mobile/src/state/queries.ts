@@ -3,12 +3,15 @@
  * the last value at once, and a finished handoff refreshes all of them).
  */
 import type { Address } from 'viem';
+import type { TokenInfo } from '@zylo/sdk/browser';
 import { deployment } from '../config/network';
 import {
   canDissolve,
   loadAllowance,
+  loadCoinBalances,
   loadEvent,
   loadEvents,
+  loadPaymentOptions,
   loadRoom,
   loadRoomsOf,
   loadTickets,
@@ -57,6 +60,17 @@ export function useCanDissolve(roomId: bigint | null, wallet: Address | null, en
 
 export function useOpenRoomOf(eventId: bigint | null, wallet: Address | null, enabled: boolean) {
   return useLive(enabled && eventId && wallet ? `open-room:${eventId}:${wallet}` : null, () => openRoomOf(eventId!, wallet!), { minIntervalMs: 4_000 });
+}
+
+/** The coins this event takes (US-dollar events: the accepted stablecoins; read once, they're fixed). */
+export function usePaymentOptions(e: Pick<EventView, 'paymentToken' | 'token'> | undefined, enabled = true) {
+  return useLive(deployment && e && enabled ? `pay-options:${e.paymentToken}` : null, () => loadPaymentOptions(e!), { minIntervalMs: 60_000 });
+}
+
+/** The wallet's balance of each coin and what `spender` (ZyloBooking or ZyloRooms) may take of it. */
+export function useCoinBalances(wallet: Address | null, tokens: readonly TokenInfo[] | undefined, spender: Address | null) {
+  const key = deployment && wallet && spender && tokens && tokens.length > 0 ? `coins:${wallet}:${spender}:${tokens.map((t) => t.address).join(',')}` : null;
+  return useLive(key, () => loadCoinBalances(wallet!, tokens!, spender!), { minIntervalMs: 4_000 });
 }
 
 export function eventMap(events: EventView[] | undefined): Map<string, EventView> {

@@ -6,8 +6,9 @@ import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
 import { Cover, DateChip, Empty, humanLeft, Note, Segmented, Sheet, Skeleton } from '../components/ui.tsx';
 import { policyText, readEvent, readEventsOf, phaseOf, PHASE_LABEL, PHASE_TONE, type ZyloEvent } from '../lib/data.ts';
 import { explainError } from '../lib/errors.ts';
-import { dateParts, formatBnb, formatDateTime, plural, toDate } from '../lib/format.ts';
-import { useDocumentTitle, useLive, useNow } from '../lib/hooks.tsx';
+import { dateParts, formatDateTime, plural, toDate } from '../lib/format.ts';
+import { useDocumentTitle, useLive, useNow, useUsdStablecoins } from '../lib/hooks.tsx';
+import { coinList, formatPrice, type TokenInfo } from '../lib/sdk.ts';
 import { useSession } from '../lib/session.tsx';
 import { tintOf } from '../lib/themes.ts';
 
@@ -41,6 +42,7 @@ function EventList() {
   const organizer = role === 'organizer';
   const scannerKey = (access?.scannerEvents ?? []).join(',');
   const events = useLive(loadFor(organizer ? 'organizer' : 'scanner', session!.wallet, access?.scannerEvents ?? []), [session!.wallet, organizer, scannerKey]);
+  const coins = useUsdStablecoins();
   const close = useCallback(() => setPreview(null), []);
 
   const all = events.data ?? [];
@@ -119,7 +121,7 @@ function EventList() {
                 <ul className="relative space-y-3 sm:before:absolute sm:before:-left-[0.85rem] sm:before:bottom-2 sm:before:top-5 sm:before:border-l sm:before:border-dashed sm:before:border-[var(--t-rule-strong)]">
                   {g.items.map((e) => (
                     <li key={e.eventId.toString()}>
-                      <EventCard event={e} now={now} onOpen={() => setPreview(e)} />
+                      <EventCard event={e} now={now} coins={coins} onOpen={() => setPreview(e)} />
                     </li>
                   ))}
                 </ul>
@@ -130,13 +132,19 @@ function EventList() {
       </div>
 
       <Sheet open={live !== null} onClose={close} label={live ? `Preview: ${live.name}` : 'Event preview'}>
-        {live && <EventPreview event={live} now={now} organizer={organizer} onClose={close} />}
+        {live && <EventPreview event={live} now={now} organizer={organizer} coins={coins} onClose={close} />}
       </Sheet>
     </>
   );
 }
 
-function EventCard({ event: e, now, onOpen }: { event: ZyloEvent; now: number; onOpen(): void }) {
+/** "USDT, USDC or FDUSD" for a US-dollar event once the coins are known, else ''. */
+function acceptedCoins(e: ZyloEvent, coins: TokenInfo[] | undefined): string {
+  return e.anyUsd && e.price > 0n && coins && coins.length > 0 ? coinList(coins) : '';
+}
+
+function EventCard({ event: e, now, coins, onOpen }: { event: ZyloEvent; now: number; coins: TokenInfo[] | undefined; onOpen(): void }) {
+  const paidIn = acceptedCoins(e, coins);
   const phase = phaseOf(e, now);
   const where = [e.display.venue, e.display.city].filter(Boolean).join(', ');
   return (
@@ -172,7 +180,10 @@ function EventCard({ event: e, now, onOpen }: { event: ZyloEvent; now: number; o
               </span>
             )}
             {e.waitlistLength > 0 && <span>{e.waitlistLength} waiting</span>}
-            <span>{e.price === 0n ? 'Free' : formatBnb(e.price)}</span>
+            <span>
+              {formatPrice(e)}
+              {paidIn && <span className="text-[var(--t-faint)]"> in {paidIn}</span>}
+            </span>
           </p>
         </div>
       </div>
@@ -181,8 +192,9 @@ function EventCard({ event: e, now, onOpen }: { event: ZyloEvent; now: number; o
   );
 }
 
-function EventPreview({ event: e, now, organizer, onClose }: { event: ZyloEvent; now: number; organizer: boolean; onClose(): void }) {
+function EventPreview({ event: e, now, organizer, coins, onClose }: { event: ZyloEvent; now: number; organizer: boolean; coins: TokenInfo[] | undefined; onClose(): void }) {
   const phase = phaseOf(e, now);
+  const paidIn = acceptedCoins(e, coins);
   const where = [e.display.venue, e.display.city].filter(Boolean).join(', ');
   const policy = policyText(e, formatDateTime, now);
   const p = dateParts(e.startsAt);
@@ -254,6 +266,16 @@ function EventPreview({ event: e, now, organizer, onClose }: { event: ZyloEvent;
           </dl>
         </div>
         <div className="rows text-sm">
+          <div className="row items-start">
+            <span className="row-icon mt-0.5">
+              <Icon name="ticket" size={16} />
+            </span>
+            <span className="min-w-0 flex-1">
+              Ticket price
+              {paidIn && <span className="block text-xs text-[var(--t-muted)]">Guests pay with {paidIn}</span>}
+            </span>
+            <span className="tnum font-medium">{formatPrice(e)}</span>
+          </div>
           <div className="row items-start">
             <span className="row-icon mt-0.5">
               <Icon name="undo" size={16} />
