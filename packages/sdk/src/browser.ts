@@ -16,4 +16,5 @@ export * from './checkin.ts';
 export * from './checkinKey.ts';
 export * from './rooms.ts';
 export * from './signin.ts';
+export * from './bookingAgent.ts';
 export * from './generated/abis.ts';
