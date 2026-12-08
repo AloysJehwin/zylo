@@ -27,16 +27,20 @@ zylo doctor
 
 ## 1. Add your wallet and link your phone
 
-1. Open the app and go to **Link phone**. Enter or scan your wallet address. The app shows
-   whether it holds an Agent ID. Until the phone is linked, the app is browse-only.
-2. The app creates a **check-in key** on the phone and keeps it in secure storage. It never
-   leaves the phone.
-3. Approve it from your wallet, in one of two ways the app shows you:
+1. Open the app and go to **Link phone**. There is no address to type: the app creates a
+   **check-in key** on the phone right away and keeps it in secure storage. It never leaves the
+   phone. Until the phone is linked, the app is browse-only.
+2. Approve the key from your wallet, in one of two ways the app shows you:
    - **Ask your assistant** (Share or Copy). It previews the call and only runs it after you
      say yes.
-   - **CLI:** `zylo device link <phoneKey>`.
+   - **CLI:** `zylo device link <phoneKey> --expires <time>` (copy it from the app).
    Choose how long the link lasts: 7, 30 (default) or 90 days.
-4. The app watches the chain and says you're linked as soon as the approval lands.
+3. The app watches the chain, finds the wallet that approved its key, and asks: "Linked to
+   0x3300…4c38 · Agent ID holder ✓ — is this your wallet?" Check the address against your
+   Agentic Wallet and tap **Yes, that's my wallet**. If it isn't yours, tap **Cancel**: the
+   app deletes that key and makes a new one.
+
+Prefer to type the address? **Enter address instead** at the bottom of the screen still works.
 
 The phone key can **only** sign door check-ins for your tickets. It can't book, pay, return
 or transfer anything. Lost the phone? Run `zylo device revoke` (or **Unlink** in Profile).

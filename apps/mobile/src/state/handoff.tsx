@@ -8,6 +8,7 @@
  * allowance already covers is skipped.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { zeroAddress } from 'viem';
 import { failsOnlyForAllowance, simulateCall, type PreflightResult } from '@zylo/sdk/browser';
 import { publicClient } from '../chain/client';
 import type { ActionSpec, DoneResult } from '../chain/actions';
@@ -40,6 +41,9 @@ interface HandoffApi {
 }
 
 type Poll = () => Promise<DoneResult | null>;
+
+/** A step any wallet may send (linking before the phone knows its wallet) is simulated from a stand-in. */
+const sender = (s: ActionSpec) => s.from ?? zeroAddress;
 
 const Ctx = createContext<HandoffApi>({ open: () => undefined, close: () => undefined });
 
@@ -78,8 +82,8 @@ export function HandoffProvider({ children }: { children: ReactNode }) {
       setPhase({ kind: 'checking' });
       const last = list.length - 1;
       const [sim, final] = await Promise.all([
-        simulateCall(publicClient, step.call, step.from),
-        k < last ? simulateCall(publicClient, list[last]!.call, list[last]!.from) : Promise.resolve(null),
+        simulateCall(publicClient, step.call, sender(step)),
+        k < last ? simulateCall(publicClient, list[last]!.call, sender(list[last]!)) : Promise.resolve(null),
       ]);
       if (id !== session.current) return;
       if (!sim.ok) return reject(sim);

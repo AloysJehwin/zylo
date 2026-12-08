@@ -78,8 +78,11 @@ export interface ActionSpec {
     | 'room-refund';
   title: string;
   call: PreparedCall;
-  /** the wallet that must send it */
-  from: Address;
+  /**
+   * The wallet that must send it. null only for linking a phone before it knows its wallet:
+   * any wallet may send that call, and the phone learns which one did from the chain.
+   */
+  from: Address | null;
   facts: Fact[];
   terms: string[];
   prompt: string;
@@ -94,11 +97,11 @@ export interface ActionSpec {
 const flag = () => zyloNetworkFlag();
 
 /** Lines appended to every assistant prompt: the exact raw call, for any wallet-capable assistant. */
-function rawCallLines(call: PreparedCall, from: Address, guard?: string): string {
+function rawCallLines(call: PreparedCall, from: Address | null, guard?: string): string {
   return [
     '',
     `Exact call (${network.label}, chain ${call.chainId}):`,
-    `  from  ${getAddress(from)}`,
+    `  from  ${from ? getAddress(from) : 'my Agentic Wallet (its BSC address)'}`,
     `  to    ${call.to}`,
     `  value ${call.value.toString()} wei${call.value > 0n ? ` (${formatBnb(call.value)})` : ''}`,
     `  data  ${call.data}`,
@@ -106,7 +109,7 @@ function rawCallLines(call: PreparedCall, from: Address, guard?: string): string
   ].join('\n');
 }
 
-function prompt(intro: string, call: PreparedCall, from: Address, guard?: string): string {
+function prompt(intro: string, call: PreparedCall, from: Address | null, guard?: string): string {
   return `${intro}\n${rawCallLines(call, from, guard)}`;
 }
 
@@ -449,16 +452,27 @@ export function presentAction(ticketId: bigint, challenge: `0x${string}`, e: Eve
 
 // ------------------------------------------------------------------ phone key
 
-export function linkPhoneAction(wallet: Address, key: Address, expiresAt: number): ActionSpec {
+/** `zylo device link …`. Without `wallet`, the CLI sends from the signed-in Agentic Wallet. */
+export function linkPhoneCommand(key: Address, expiresAt: number, wallet: Address | null = null): string {
+  return `zylo device link ${key} --expires ${expiresAt}${wallet ? ` --from ${wallet}` : ''}${flag()}`;
+}
+
+/**
+ * setCheckInKey for this phone's key. With `wallet` null (the usual way) nothing names the
+ * wallet: whichever wallet approves the key, the link screen finds it from the CheckInKeySet log
+ * and asks the guest to confirm it, so this handoff has nothing to wait for itself.
+ */
+export function linkPhoneAction(wallet: Address | null, key: Address, expiresAt: number): ActionSpec {
   const d = deployment!;
   const call = prepareSetCheckInKey(requireTarget(), key, expiresAt);
+  const expires = new Date(expiresAt * 1000).toISOString();
   return {
     kind: 'link-phone',
     title: 'Approve this phone',
     call,
     from: wallet,
     facts: [
-      { label: 'Wallet', value: shortAddress(wallet, 6) },
+      { label: 'Wallet', value: wallet ? shortAddress(wallet, 6) : 'Yours: the one that approves' },
       { label: 'Phone key', value: shortAddress(key, 6) },
       { label: 'Expires', value: formatDateTime(expiresAt) },
       { label: 'Cost', value: 'Gas only' },
@@ -467,16 +481,20 @@ export function linkPhoneAction(wallet: Address, key: Address, expiresAt: number
       'The phone key can only sign door check-ins for this wallet’s tickets.',
       'It can’t book, pay, return, transfer or approve anything.',
       'It never leaves this phone. Approving it replaces any older phone key.',
+      ...(wallet ? [] : ['This phone then shows which wallet approved it and asks you to confirm that it’s yours.']),
       'You can revoke it any time from Profile → Unlink this phone.',
     ],
     prompt: prompt(
-      `Use the Zylo skill to approve my phone's Zylo check-in key on ${network.label}: call ZyloBooking.setCheckInKey(${key}, ${expiresAt}) on ${d.booking} from my Agentic Wallet ${wallet}. The key only signs door check-ins for my tickets and expires ${new Date(expiresAt * 1000).toISOString()}. No BNB is sent.`,
+      `Use the Zylo skill to approve my phone's Zylo check-in key on ${network.label}: call ZyloBooking.setCheckInKey(${key}, ${expiresAt}) on ${d.booking} from my Agentic Wallet${wallet ? ` ${wallet}` : ''}. The key only signs door check-ins for my tickets and expires ${expires}. No BNB is sent.`,
       call,
       wallet,
     ),
-    cli: `zylo device link ${key} --expires ${expiresAt} --from ${wallet}${flag()}`,
-    waitingText: 'Waiting for your wallet… this phone signs in as soon as the key is on chain.',
+    cli: linkPhoneCommand(key, expiresAt, wallet),
+    waitingText: wallet
+      ? 'Waiting for your wallet… this phone signs in as soon as the key is on chain.'
+      : 'Waiting for your wallet… this phone finds it on chain by itself, then asks you to confirm it.',
     async watch() {
+      if (!wallet) return async () => null; // the link screen watches the CheckInKeySet logs and closes this sheet
       return async () => {
         const k = await checkInKeyOf(wallet);
         return k && k.key.toLowerCase() === key.toLowerCase() ? { title: 'This phone is linked', detail: `Signed in as ${shortAddress(wallet)}.` } : null;
@@ -728,12 +746,15 @@ export function roomRefundAction(room: RoomView, e: EventView, wallet: Address, 
 
 // ------------------------------------------------------------------ command text
 
+/** Placeholder for the sender in commands prepared before the phone knows its wallet. */
+export const YOUR_WALLET = '<your-agentic-wallet-bsc-address>';
+
 /** `baw contract-call preview …` arguments (mainnet only: the Agentic Wallet has no testnets). */
-export function bawPreviewCommand(call: PreparedCall, from: Address): string {
+export function bawPreviewCommand(call: PreparedCall, from: Address | null): string {
   return [
     'baw contract-call preview',
     `--binanceChainId ${call.bawChainId ?? '56'}`,
-    `--from ${getAddress(from)}`,
+    `--from ${from ? getAddress(from) : YOUR_WALLET}`,
     `--to ${call.to}`,
     `--value ${call.value.toString()}`,
     `--inputData ${call.data}`,

@@ -18,9 +18,11 @@ import {
   paymentOptions,
   paymentReadiness,
   roomsOf,
+  watchCheckInKeyRegistrations,
   zyloRoomsAbi,
   type BookingAllowance,
   type BookingEvent,
+  type CheckInKeyWatcher,
   type MemberStateName,
   type Room,
   type TicketWithEvent,
@@ -30,7 +32,7 @@ import {
 import { zyloBookingAbi } from '@zylo/sdk/abis';
 import { deployment } from '../config/network';
 import { coverTheme, detailsText, type CoverTheme } from '../theme/cover';
-import { publicClient } from './client';
+import { logsClient, publicClient } from './client';
 
 function need() {
   if (!deployment) throw new Error('Zylo is not deployed on this network in this build.');
@@ -142,6 +144,20 @@ export interface OnchainKey {
 export async function checkInKeyOf(wallet: Address): Promise<OnchainKey | null> {
   const k = await getCheckInKey(publicClient, need().booking, wallet);
   return k.key && k.expiresAt !== null ? { key: k.key, expiresAt: k.expiresAt, active: k.active } : null;
+}
+
+/**
+ * Watches for the wallet that registers this phone's pending `key` (CheckInKeySet logs from the
+ * block the key was made, each wallet re-read with checkInKeyOf). The app never asks for the
+ * address and never connects to the wallet.
+ */
+export function keyRegistrationWatcher(key: Address, fromBlock: bigint): CheckInKeyWatcher {
+  return watchCheckInKeyRegistrations(logsClient, need().booking, key, { fromBlock });
+}
+
+/** The latest block number, uncached. */
+export function latestBlock(): Promise<bigint> {
+  return publicClient.getBlockNumber({ cacheTime: 0 });
 }
 
 /** Waitlist entries (queued or offered) across all events, for My tickets. */

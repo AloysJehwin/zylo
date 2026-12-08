@@ -5,6 +5,10 @@
  * private key in secure storage and never exports it. Its address is registered by the wallet
  * with setCheckInKey. The contract accepts it only for EIP-712 KeyCheckIn(ticketId, challenge,
  * deadline) signatures redeemed by an authorized scanner: it cannot book, pay or transfer.
+ *
+ * Linking starts with a pending key that belongs to no wallet yet: the phone shows it, the
+ * guest's wallet registers it, and the phone finds that wallet from the CheckInKeySet log. Only
+ * after the guest confirms the wallet does the key move to that wallet's slot.
  */
 import { getRandomBytesAsync } from 'expo-crypto';
 import { bytesToHex, isHex, type Address, type Hex } from 'viem';
@@ -28,28 +32,67 @@ function storageKey(wallet: Address): string {
   return `checkin-key.${network.chainId}.${wallet.toLowerCase()}`;
 }
 
-/** Creates (or returns the existing) phone key for `wallet`. Returns only the public address. */
-export async function ensurePhoneKey(wallet: Address): Promise<Address> {
-  const existing = await getItem(storageKey(wallet));
-  if (existing && isHex(existing) && existing.length === 66) return privateKeyToAccount(existing as Hex).address;
+/** The key made before the phone knows its wallet. */
+const PENDING_SLOT = () => `checkin-key.${network.chainId}.pending`;
+
+async function newKey(slot: string): Promise<Address> {
   for (;;) {
     const bytes = await getRandomBytesAsync(32);
     const n = BigInt(bytesToHex(bytes));
     if (n === 0n || n >= SECP256K1_N) continue; // not a valid scalar (astronomically rare)
     const { privateKey, address } = checkInKeyFromEntropy(bytes);
-    await setItem(storageKey(wallet), privateKey);
+    await setItem(slot, privateKey);
     return address;
   }
 }
 
+async function readKey(slot: string): Promise<Hex | null> {
+  const pk = await getItem(slot);
+  return pk && isHex(pk) && pk.length === 66 ? (pk as Hex) : null;
+}
+
+/** Creates (or returns the existing) phone key for `wallet`. Returns only the public address. */
+export async function ensurePhoneKey(wallet: Address): Promise<Address> {
+  const existing = await readKey(storageKey(wallet));
+  return existing ? privateKeyToAccount(existing).address : newKey(storageKey(wallet));
+}
+
 export async function phoneKeyAddress(wallet: Address): Promise<Address | null> {
-  const pk = await getItem(storageKey(wallet));
-  return pk && isHex(pk) && pk.length === 66 ? privateKeyToAccount(pk as Hex).address : null;
+  const pk = await readKey(storageKey(wallet));
+  return pk ? privateKeyToAccount(pk).address : null;
 }
 
 /** Deletes the private key from this phone (the on-chain registration stays until revoked). */
 export async function deletePhoneKey(wallet: Address): Promise<void> {
   await deleteItem(storageKey(wallet));
+}
+
+/** A fresh pending key, replacing any earlier one. Returns only the public address. */
+export function newPendingPhoneKey(): Promise<Address> {
+  return newKey(PENDING_SLOT());
+}
+
+export async function pendingPhoneKeyAddress(): Promise<Address | null> {
+  const pk = await readKey(PENDING_SLOT());
+  return pk ? privateKeyToAccount(pk).address : null;
+}
+
+export async function deletePendingPhoneKey(): Promise<void> {
+  await deleteItem(PENDING_SLOT());
+}
+
+/**
+ * The guest confirmed `wallet`: the pending key becomes that wallet's phone key (replacing any
+ * older one for it). Refuses if the pending key is not `expected`, the key the chain showed.
+ */
+export async function adoptPendingPhoneKey(wallet: Address, expected: Address): Promise<Address> {
+  const pk = await readKey(PENDING_SLOT());
+  if (!pk || privateKeyToAccount(pk).address.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error('This phone no longer has that key. Start linking again.');
+  }
+  await setItem(storageKey(wallet), pk);
+  await deleteItem(PENDING_SLOT());
+  return privateKeyToAccount(pk).address;
 }
 
 export type { KeyCheckInProof };

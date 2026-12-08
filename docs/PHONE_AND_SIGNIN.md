@@ -50,17 +50,43 @@ formats stay valid.
 
 ### Linking a phone = signing in on the phone
 
-1. The guest enters or scans their wallet address. The app reads the Agent ID status.
-2. The app generates a key pair: random bytes from `expo-crypto`, private key in
-   `expo-secure-store`, never exported or sent anywhere.
-3. The app shows "Approve this phone": the exact `setCheckInKey(<key>, <expiry>)` call for
-   their assistant (share sheet / copy prompt), plus the `zylo device link` CLI command.
-4. The guest's assistant previews and executes it with `baw`. If required, the guest approves
+The guest never types or scans their wallet address. The phone learns the wallet from the
+chain: `CheckInKeySet` indexes `key`, so the phone can find the wallet that registered its own
+key. It never connects to the wallet, pairs with it, looks a name up or signs for it.
+
+1. On the link screen the app generates a key pair at once: random bytes from `expo-crypto`,
+   private key in `expo-secure-store`, never exported or sent anywhere. This **pending** key
+   belongs to no wallet yet. The app also notes the latest block (minus a small margin): no
+   registration of the key can be older.
+2. The app shows "Approve this phone": the `zylo device link <key> --expires <expiry>` command
+   with a copy button (no `--from`: the CLI uses the signed-in Agentic Wallet), and "Ask your
+   assistant", which opens the usual handoff with the exact `setCheckInKey(<key>, <expiry>)`
+   call and no sender in it. The guest picks 7, 30 (default) or 90 days; that changes the
+   expiry, not the key.
+3. The guest's assistant previews and executes it with `baw`. If required, the guest approves
    in the Binance App.
-5. The app watches the chain. When `checkInKeyOf(wallet).key` equals its key, the phone is
-   linked and signed in. Until then, the app is browse-only.
-6. "Unlink phone" prepares `revokeCheckInKey()` the same way. Uninstalling the app also loses
+4. The app polls `eth_getLogs` for `CheckInKeySet` with topic `key` = its key, from the noted
+   block, in pages of at most 1,000 blocks (public BSC endpoints cap the range; a page the RPC
+   refuses as too large is retried at half the size). Once caught up it re-reads the last few
+   blocks each time in case a lagging node missed them. Binance's `bsc-dataseed` endpoints
+   refuse `eth_getLogs` at any range, so these reads go to `bsc-rpc.publicnode.com` first
+   (10,000-block cap) and fall back to the usual endpoints. For every wallet in a log it reads
+   `checkInKeyOf(wallet)` again and keeps only wallets whose current, unexpired key is still
+   this one (`watchCheckInKeyRegistrations` in the SDK).
+5. The app shows what it found before saving anything: "Linked to 0x3300…4c38 · Agent ID holder
+   ✓ — is this your wallet?", with the full address and the `isAgentIdHolder` result. Anyone
+   who saw the key on screen could register it from their own wallet, so the guest confirms.
+   If more than one wallet holds the key, the app lists them all and warns. **Cancel** deletes
+   the pending key from the phone (it can then check in nobody's tickets) and makes a new one.
+6. On "Yes, that's my wallet" the pending key becomes that wallet's phone key and the phone is
+   linked and signed in (the app keeps checking that `checkInKeyOf(wallet).key` equals its key).
+   Until then, the app is browse-only.
+7. "Unlink phone" prepares `revokeCheckInKey()` the same way. Uninstalling the app also loses
    the key.
+
+Fallback: "Enter address instead" keeps the older flow (type or scan the address, the phone
+makes a key for that wallet, the app waits until `checkInKeyOf(wallet)` shows it). It is also
+the only way on deployments that predate phone keys, where the guest continues wallet-only.
 
 ## 2. Sign-in for the organizer console (no contract change)
 

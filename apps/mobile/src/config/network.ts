@@ -68,6 +68,17 @@ const BACKUP_RPCS: Record<ZyloNetwork, string[]> = {
 };
 export const rpcUrls: string[] = [network.rpcUrl, ...(rpcOverride ? [] : BACKUP_RPCS[selected])];
 
+/**
+ * Endpoints for eth_getLogs (finding the wallet that approved this phone's key). Binance's
+ * bsc-dataseed nodes refuse eth_getLogs at any block range, so endpoints that serve logs go first.
+ */
+const LOG_RPCS: Record<ZyloNetwork, string[]> = {
+  bsc: ['https://bsc-rpc.publicnode.com'],
+  'bsc-testnet': ['https://bsc-testnet-rpc.publicnode.com'],
+  local: [],
+};
+export const logRpcUrls: string[] = rpcOverride ? rpcUrls : [...new Set([...LOG_RPCS[selected], ...rpcUrls])];
+
 /** Version and build facts shown in Profile, for support. */
 export const appInfo = {
   version: Constants.expoConfig?.version ?? '0.0.0',

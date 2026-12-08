@@ -16,6 +16,7 @@
 import {
   bytesToHex,
   encodeFunctionData,
+  getAbiItem,
   getAddress,
   hashTypedData,
   isAddress,
@@ -152,6 +153,174 @@ export async function getCheckInKey(client: PublicClient, booking: Address, wall
 /** The phone is linked when the chain shows exactly its key, unexpired. */
 export function isPhoneLinked(status: CheckInKeyStatus, phoneKey: Address): boolean {
   return status.active && status.key === getAddress(phoneKey);
+}
+
+// ------------------------------------------------------------------------------ which wallet approved the key
+
+/*
+ * The phone learns its wallet from the chain, never by asking for it or connecting to it:
+ * setCheckInKey emits CheckInKeySet(wallet indexed, key indexed, expiresAt), so the phone reads
+ * the logs whose `key` topic is its own key, from the block it made the key. A log only says the
+ * key was registered once: each wallet is read again with checkInKeyOf before it is reported (it
+ * may have replaced or revoked the key since). The app still asks the guest to confirm the
+ * wallet, because anyone who saw the key on screen could register it from their own wallet.
+ */
+
+export interface CheckInKeyRegistration {
+  wallet: Address;
+  key: Address;
+  /** the expiry the wallet registered (unix seconds) */
+  expiresAt: number;
+  blockNumber: bigint;
+  transactionHash: Hex | null;
+}
+
+export interface CheckInKeyScan {
+  /** CheckInKeySet logs for the key in the scanned blocks, oldest first */
+  registrations: CheckInKeyRegistration[];
+  /** last block scanned (inclusive); fromBlock - 1 when nothing could be scanned */
+  scannedTo: bigint;
+  /** the page size that last worked: pass it to the next scan */
+  range: bigint;
+}
+
+/** Blocks per eth_getLogs page. Public BSC endpoints refuse ranges of a few thousand blocks. */
+export const CHECK_IN_KEY_LOG_RANGE = 1_000n;
+const MIN_LOG_RANGE = 16n;
+
+const checkInKeySetEvent = getAbiItem({ abi: zyloBookingAbi, name: 'CheckInKeySet' });
+
+function errorText(e: unknown): string {
+  const out: string[] = [];
+  let x: unknown = e;
+  for (let i = 0; x && typeof x === 'object' && i < 8; i++) {
+    const o = x as { shortMessage?: unknown; details?: unknown; message?: unknown; cause?: unknown };
+    out.push(String(o.shortMessage ?? ''), String(o.details ?? ''), String(o.message ?? ''));
+    x = o.cause;
+  }
+  return out.join(' ');
+}
+
+/** "block range too large", "exceed maximum block range: 5000", "query returned more than 10000 results"… (not rate limits). */
+export function isLogRangeError(e: unknown): boolean {
+  const text = errorText(e);
+  if (/rate.?limit|too many requests|\b429\b/i.test(text)) return false;
+  return /range|limit|too many|too large|too big|exceed|more than \d+/i.test(text);
+}
+
+/**
+ * Finds CheckInKeySet logs for `key` in [fromBlock, toBlock], in pages of at most `range` blocks.
+ * A page the RPC refuses as too large is retried at half the size. Stops after `maxPages`
+ * pages (or at an RPC error once some pages are done), so a long catch-up spreads over calls:
+ * resume from `scannedTo + 1`. The returned `range` is one that worked, never one shrunk by an
+ * endpoint that refuses eth_getLogs at any size (Binance's bsc-dataseed nodes do).
+ */
+export async function scanCheckInKeySet(
+  client: PublicClient,
+  booking: Address,
+  key: Address,
+  opts: { fromBlock: bigint; toBlock: bigint; range?: bigint; maxPages?: number },
+): Promise<CheckInKeyScan> {
+  const k = getAddress(key);
+  const b = getAddress(booking);
+  const maxPages = opts.maxPages ?? Number.POSITIVE_INFINITY;
+  let range = opts.range && opts.range > 0n ? opts.range : CHECK_IN_KEY_LOG_RANGE;
+  let worked = range;
+  const registrations: CheckInKeyRegistration[] = [];
+  let from = opts.fromBlock;
+  let scannedTo = opts.fromBlock - 1n;
+  let pages = 0;
+  while (from <= opts.toBlock && pages < maxPages) {
+    const to = from + range - 1n < opts.toBlock ? from + range - 1n : opts.toBlock;
+    let logs;
+    try {
+      logs = await client.getLogs({ address: b, event: checkInKeySetEvent, args: { key: k }, fromBlock: from, toBlock: to, strict: true });
+    } catch (e) {
+      if (range > MIN_LOG_RANGE && isLogRangeError(e)) {
+        range /= 2n;
+        continue;
+      }
+      if (pages > 0) return { registrations, scannedTo, range: worked };
+      throw e;
+    }
+    pages++;
+    worked = range;
+    for (const log of logs) {
+      // The node filtered by topic; check the decoded log anyway.
+      if (getAddress(log.address) !== b || getAddress(log.args.key) !== k || log.blockNumber === null) continue;
+      registrations.push({
+        wallet: getAddress(log.args.wallet),
+        key: k,
+        expiresAt: Number(log.args.expiresAt),
+        blockNumber: log.blockNumber,
+        transactionHash: log.transactionHash,
+      });
+    }
+    scannedTo = to;
+    from = to + 1n;
+  }
+  return { registrations, scannedTo, range };
+}
+
+/** A wallet that registered the key and, read again now, still has it unexpired. */
+export interface CheckInKeyMatch extends CheckInKeyRegistration {
+  status: CheckInKeyStatus;
+}
+
+export interface CheckInKeyWatcher {
+  /**
+   * Scans the blocks added since the last call (at most `maxPages` pages per call) and returns
+   * every wallet that registered the key and still holds it, latest registration first.
+   */
+  poll(): Promise<CheckInKeyMatch[]>;
+  /** the first block the next poll scans */
+  readonly nextBlock: bigint;
+}
+
+/**
+ * Watches for the wallet that approves `key`, starting at `fromBlock` (the block the phone made
+ * the key: there can be no registration before it). Call poll() on new blocks. Once caught up,
+ * each poll re-reads the last `overlap` blocks too, in case a lagging RPC node had not seen them.
+ */
+export function watchCheckInKeyRegistrations(
+  client: PublicClient,
+  booking: Address,
+  key: Address,
+  opts: { fromBlock: bigint; range?: bigint; maxPages?: number; overlap?: bigint },
+): CheckInKeyWatcher {
+  const k = getAddress(key);
+  const overlap = opts.overlap ?? 5n;
+  const maxPages = opts.maxPages ?? 20;
+  let next = opts.fromBlock;
+  let range = opts.range ?? CHECK_IN_KEY_LOG_RANGE;
+  const latest = new Map<Address, CheckInKeyRegistration>();
+  return {
+    get nextBlock() {
+      return next;
+    },
+    async poll() {
+      const head = await client.getBlock({ blockTag: 'latest' });
+      if (head.number !== null && head.number >= next) {
+        const scan = await scanCheckInKeySet(client, booking, k, { fromBlock: next, toBlock: head.number, range, maxPages });
+        range = scan.range;
+        for (const r of scan.registrations) {
+          const prev = latest.get(r.wallet);
+          if (!prev || prev.blockNumber <= r.blockNumber) latest.set(r.wallet, r);
+        }
+        if (scan.scannedTo >= head.number) {
+          const back = scan.scannedTo + 1n - overlap;
+          next = back > opts.fromBlock ? back : opts.fromBlock;
+        } else {
+          next = scan.scannedTo + 1n;
+        }
+      }
+      const now = Number(head.timestamp);
+      const checked = await Promise.all(
+        [...latest.values()].map(async (r) => ({ ...r, status: await getCheckInKey(client, booking, r.wallet, { now }) })),
+      );
+      return checked.filter((m) => isPhoneLinked(m.status, k)).sort((a, b) => (a.blockNumber === b.blockNumber ? 0 : a.blockNumber > b.blockNumber ? -1 : 1));
+    },
+  };
 }
 
 // ------------------------------------------------------------------------------ prepare

@@ -8,7 +8,7 @@ import { Button, Card, Icon, Txt } from './ui';
 export function LinkBanner({ reason = 'book, join rooms and check in at the door' }: { reason?: string }) {
   const s = useSession();
   if (s.signedIn || s.status === 'loading') return null;
-  const pending = s.status === 'pending' && s.phoneKey;
+  const pending = (s.status === 'pending' && s.phoneKey) || (s.status === 'signed-out' && s.pendingLink);
   const title =
     s.status === 'expired' ? 'Your phone key expired' : s.status === 'replaced' ? 'Another device is linked' : pending ? 'Waiting for your wallet' : 'You’re browsing';
   const body =

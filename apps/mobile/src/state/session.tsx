@@ -3,6 +3,11 @@
  * means this phone's check-in key is registered on chain for that wallet (checkInKeyOf(wallet)
  * equals the key this phone holds and has not expired). Until then the app is browse-only.
  *
+ * Linking starts walletless: the phone makes a pending key, the guest's wallet registers it,
+ * and the phone learns the wallet from the CheckInKeySet log for its own key. The pending key
+ * becomes the wallet's phone key only once the guest confirms that wallet (confirmPendingLink).
+ * Typing the address (startLink) remains as a fallback.
+ *
  * On deployments that predate phone keys (contracts < v0.3) the guest may continue in a
  * wallet-only mode: reads and handoffs work, door check-in from the phone does not.
  */
@@ -10,8 +15,16 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import type { Address } from 'viem';
 import { deployment, network } from '../config/network';
 import { defaultCheckInKeyExpiry } from '@zylo/sdk/browser';
-import { checkInKeyOf, isAgentIdHolder, signingNow, supportsPhoneKeys, type OnchainKey } from '../chain/reads';
-import { deletePhoneKey, ensurePhoneKey, phoneKeyAddress } from '../chain/phoneKey';
+import { checkInKeyOf, isAgentIdHolder, latestBlock, signingNow, supportsPhoneKeys, type OnchainKey } from '../chain/reads';
+import {
+  adoptPendingPhoneKey,
+  deletePendingPhoneKey,
+  deletePhoneKey,
+  ensurePhoneKey,
+  newPendingPhoneKey,
+  pendingPhoneKeyAddress,
+  phoneKeyAddress,
+} from '../chain/phoneKey';
 import { DEFAULT_KEY_TTL_DAYS, MAX_KEY_TTL_DAYS } from '../chain/limits';
 import { getJson, setJson, deleteItem } from '../lib/storage';
 import { useChain } from './chain';
@@ -22,6 +35,21 @@ interface Stored {
   wallet: string;
   requestedExpiry: number | null;
   walletOnly?: boolean;
+}
+
+/** A phone key waiting for some wallet to register it. */
+export interface PendingLink {
+  key: Address;
+  /** the expiry the phone asks the wallet to register */
+  expiresAt: number;
+  /** a block from just before the key was made: no registration can be older */
+  fromBlock: bigint;
+}
+
+interface StoredPending {
+  key: string;
+  expiresAt: number;
+  fromBlock: string;
 }
 
 export interface SessionValue {
@@ -35,7 +63,22 @@ export interface SessionValue {
   onchain: OnchainKey | null;
   agentId: boolean | null;
   phoneKeysSupported: boolean | null;
-  /** Saves the wallet, creates this phone's key (once) and fixes the requested expiry. */
+  /** stored session and pending link read from this phone */
+  ready: boolean;
+  /** the walletless link in progress, if any */
+  pendingLink: PendingLink | null;
+  /** Makes a fresh pending key (replacing any) and remembers the block to watch from. */
+  startPendingLink(ttlDays?: number): Promise<PendingLink>;
+  /** Changes the expiry the phone asks for; the key stays the same. */
+  setPendingExpiry(ttlDays: number): Promise<PendingLink>;
+  /** Deletes the pending key from this phone. */
+  cancelPendingLink(): Promise<void>;
+  /**
+   * The guest confirmed that `wallet` (found on chain) is theirs: the pending key becomes its
+   * phone key and the app signs in as it. `expiresAt` is the expiry the wallet registered.
+   */
+  confirmPendingLink(wallet: Address, expiresAt: number): Promise<void>;
+  /** Fallback with a typed address: saves the wallet, creates its phone key (once) and fixes the requested expiry. */
   startLink(wallet: Address, ttlDays?: number): Promise<{ key: Address; expiresAt: number }>;
   continueWalletOnly(wallet: Address): Promise<void>;
   refresh(): void;
@@ -45,6 +88,20 @@ export interface SessionValue {
 
 const Ctx = createContext<SessionValue | null>(null);
 const STORE = `session.${network.chainId}`;
+const PENDING_STORE = `link-pending.${network.chainId}`;
+
+const clampDays = (d: number) => Math.min(Math.max(1, Math.round(d)), MAX_KEY_TTL_DAYS);
+
+async function loadPending(): Promise<PendingLink | null> {
+  const p = await getJson<StoredPending>(PENDING_STORE);
+  const key = await pendingPhoneKeyAddress();
+  if (!p || !key || p.key.toLowerCase() !== key.toLowerCase() || !/^\d+$/.test(p.fromBlock)) return null;
+  return { key, expiresAt: p.expiresAt, fromBlock: BigInt(p.fromBlock) };
+}
+
+function savePending(p: PendingLink): Promise<void> {
+  return setJson(PENDING_STORE, { key: p.key, expiresAt: p.expiresAt, fromBlock: p.fromBlock.toString() } satisfies StoredPending);
+}
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { version } = useChain();
@@ -56,6 +113,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [agentId, setAgentId] = useState<boolean | null>(null);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [nonce, setNonce] = useState(0);
+  const [pending, setPending] = useState<PendingLink | null>(null);
 
   const wallet = (stored?.wallet as Address | undefined) ?? null;
 
@@ -66,6 +124,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setStored(s);
         setPhoneKey(await phoneKeyAddress(s.wallet as Address));
       }
+      setPending(await loadPending().catch(() => null));
       setLoaded(true);
     })().catch(() => setLoaded(true));
   }, []);
@@ -96,8 +155,57 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [wallet, supported, version, nonce]);
 
+  const startPendingLink = useCallback(async (ttlDays = DEFAULT_KEY_TTL_DAYS) => {
+    // Read the head before making the key: the wallet can only register it in a later block.
+    const [head, { now }] = await Promise.all([latestBlock(), signingNow()]);
+    const key = await newPendingPhoneKey();
+    const next: PendingLink = { key, expiresAt: defaultCheckInKeyExpiry(now, clampDays(ttlDays)), fromBlock: head > 5n ? head - 5n : 0n };
+    await savePending(next);
+    setPending(next);
+    return next;
+  }, []);
+
+  const setPendingExpiry = useCallback(
+    async (ttlDays: number) => {
+      if (!pending) throw new Error('There is no phone key waiting to be approved.');
+      const next = { ...pending, expiresAt: defaultCheckInKeyExpiry((await signingNow()).now, clampDays(ttlDays)) };
+      await savePending(next);
+      setPending(next);
+      return next;
+    },
+    [pending],
+  );
+
+  const cancelPendingLink = useCallback(async () => {
+    await deletePendingPhoneKey();
+    await deleteItem(PENDING_STORE);
+    setPending(null);
+  }, []);
+
+  const confirmPendingLink = useCallback(
+    async (w: Address, expiresAt: number) => {
+      if (!pending) throw new Error('There is no phone key waiting to be confirmed. Start linking again.');
+      const key = await adoptPendingPhoneKey(w, pending.key);
+      const next: Stored = { wallet: w, requestedExpiry: expiresAt };
+      await setJson(STORE, next);
+      await deleteItem(PENDING_STORE);
+      setStored(next);
+      setPhoneKey(key);
+      setOnchain(null);
+      setOnchainRead(false);
+      setAgentId(null);
+      setPending(null);
+      setNonce((n) => n + 1);
+    },
+    [pending],
+  );
+
   const startLink = useCallback(async (w: Address, ttlDays = DEFAULT_KEY_TTL_DAYS) => {
-    const days = Math.min(Math.max(1, Math.round(ttlDays)), MAX_KEY_TTL_DAYS);
+    const days = clampDays(ttlDays);
+    // Typing the address replaces a walletless link in progress.
+    await deletePendingPhoneKey();
+    await deleteItem(PENDING_STORE);
+    setPending(null);
     const key = await ensurePhoneKey(w);
     // setCheckInKey checks the expiry against block time, so count from chain time when reachable.
     const expiresAt = defaultCheckInKeyExpiry((await signingNow()).now, days);
@@ -120,10 +228,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const forget = useCallback(async () => {
     if (wallet) await deletePhoneKey(wallet);
     await deleteItem(STORE);
+    await deletePendingPhoneKey();
+    await deleteItem(PENDING_STORE);
     setStored(null);
     setPhoneKey(null);
     setOnchain(null);
     setAgentId(null);
+    setPending(null);
   }, [wallet]);
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
@@ -148,6 +259,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     onchain,
     agentId,
     phoneKeysSupported: supported,
+    ready: loaded,
+    pendingLink: pending,
+    startPendingLink,
+    setPendingExpiry,
+    cancelPendingLink,
+    confirmPendingLink,
     startLink,
     continueWalletOnly,
     refresh,

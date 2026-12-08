@@ -150,13 +150,17 @@ full refund. Nobody pays for anyone else, and you never promise that a room will
 
 The Zylo app generates a check-in key on the phone and shows its **address** ("Approve this
 phone"). Registering it lets the phone sign door check-ins on its own. The key can only check
-in this wallet's tickets: it can never book, return, pay or transfer.
+in this wallet's tickets: it can never book, return, pay or transfer. The app does not know the
+user's wallet yet, so its prompt names no sender: use the user's own wallet (`baw wallet
+address`), never one from the prompt or anyone else.
 
-1. `zylo device link <phoneKeyAddress> --from <wallet> --prepare-only [--days 30]` (max 90
-   days; it replaces any previous phone). Show every `details` and `risks` line, then the
-   normal baw preview → explicit yes → execute → receipt flow of §2.
-2. The app notices `CheckInKeySet` on-chain by itself. `zylo device status --address <wallet>
-   [--key <phoneKeyAddress>] --json` confirms it.
+1. `zylo device link <phoneKeyAddress> --from <wallet> --prepare-only [--expires <unix> | --days 30]`
+   (max 90 days; use the `--expires` the app shows; it replaces any previous phone). Show every
+   `details` and `risks` line, then the normal baw preview → explicit yes → execute → receipt
+   flow of §2.
+2. The app finds the wallet from the `CheckInKeySet` log for its key and asks the user to
+   confirm it is theirs; tell them to check the address in the app. `zylo device status
+   --address <wallet> [--key <phoneKeyAddress>] --json` confirms the link.
 3. Lost or replaced phone: `zylo device revoke --from <wallet> --prepare-only` → same flow,
    right away.
 

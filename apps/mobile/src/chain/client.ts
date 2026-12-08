@@ -1,6 +1,6 @@
 import { createPublicClient, fallback, http, type PublicClient } from 'viem';
 import type { BookingTarget } from '@zylo/sdk/browser';
-import { deployment, network, rpcUrls } from '../config/network';
+import { deployment, logRpcUrls, network, rpcUrls } from '../config/network';
 
 /**
  * One read-only client for the whole app. JSON-RPC batching keeps a screen's dozen reads to a
@@ -14,6 +14,13 @@ const transport = rpcUrls.length > 1 ? fallback(rpcUrls.map((u) => http(u, httpO
 export const publicClient: PublicClient = createPublicClient({
   chain: network.chain,
   transport,
+  pollingInterval: network.isLocal ? 1_000 : 3_000,
+}) as PublicClient;
+
+/** Reads that include eth_getLogs, on endpoints that serve logs first (see logRpcUrls). */
+export const logsClient: PublicClient = createPublicClient({
+  chain: network.chain,
+  transport: logRpcUrls.length > 1 ? fallback(logRpcUrls.map((u) => http(u, httpOpts)), { retryCount: 1 }) : http(logRpcUrls[0] ?? network.rpcUrl, httpOpts),
   pollingInterval: network.isLocal ? 1_000 : 3_000,
 }) as PublicClient;
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ActionSpec } from '../chain/actions';
-import { bawPreviewCommand, castSendCommand } from '../chain/actions';
+import { bawPreviewCommand, castSendCommand, YOUR_WALLET } from '../chain/actions';
 import { network } from '../config/network';
 import { formatBnb } from '../lib/format';
 import type { DoneAction, HandoffPhase } from '../state/handoff';
@@ -11,6 +11,9 @@ import { Glow } from './Screen';
 import { Button, Card, CopyBlock, Icon, IconButton, ListGroup, ListRow, LiveDot, Note, Segmented, Txt } from './ui';
 
 type Way = 'assistant' | 'cli' | 'wallet' | 'dev';
+
+/** Dev chain only: anvil account #1, which holds a mock Agent ID (scripts/dev-chain.sh). */
+const DEV_WALLET = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 
 export function HandoffSheet({
   steps,
@@ -145,7 +148,7 @@ export function HandoffSheet({
                       <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 2 }}>
                         <Icon name="shield" size={15} color={color.ok} />
                         <Txt variant="small" style={{ color: color.ok, flex: 1 }}>
-                          Pre-flight passed: a simulation from your wallet succeeds right now.
+                          {spec.from ? 'Pre-flight passed: a simulation from your wallet succeeds right now.' : 'Pre-flight passed: the contract accepts this key and expiry right now.'}
                         </Txt>
                       </View>
                     </Card>
@@ -176,6 +179,7 @@ export function HandoffSheet({
 
                     {way === 'wallet' && (
                       <View style={{ gap: space.md }}>
+                        {!spec.from && <Txt variant="small">{`Replace ${YOUR_WALLET} with your Agentic Wallet’s BSC address (baw wallet address shows it). The Zylo CLI and your assistant fill it in for you.`}</Txt>}
                         <CopyBlock label="Preview with the Agentic Wallet CLI" text={bawPreviewCommand(spec.call, spec.from)} />
                         <View style={{ gap: 6 }}>
                           {[
@@ -200,14 +204,16 @@ export function HandoffSheet({
                     {way === 'dev' && (
                       <View style={{ gap: space.md }}>
                         <Txt variant="small">
-                          {`Local anvil accounts are unlocked, so Foundry’s cast can send as this wallet without a key. Run ${multi && index < steps.length - 1 ? 'them in order' : 'it'} on the computer running the dev chain.`}
+                          {spec.from
+                            ? `Local anvil accounts are unlocked, so Foundry’s cast can send as this wallet without a key. Run ${multi && index < steps.length - 1 ? 'them in order' : 'it'} on the computer running the dev chain.`
+                            : 'Local anvil accounts are unlocked, so Foundry’s cast can send without a key. This sends from dev account #1 (it holds a mock Agent ID); change --from to use another.'}
                         </Txt>
                         {multi ? (
                           steps.slice(index).map((s, j) => (
-                            <CopyBlock key={`${index + j}`} label={`${index + j + 1} of ${steps.length} · ${s.title}`} text={castSendCommand(s.call, s.from, network.rpcUrl)} />
+                            <CopyBlock key={`${index + j}`} label={`${index + j + 1} of ${steps.length} · ${s.title}`} text={castSendCommand(s.call, s.from ?? DEV_WALLET, network.rpcUrl)} />
                           ))
                         ) : (
-                          <CopyBlock text={castSendCommand(spec.call, spec.from, network.rpcUrl)} />
+                          <CopyBlock text={castSendCommand(spec.call, spec.from ?? DEV_WALLET, network.rpcUrl)} />
                         )}
                       </View>
                     )}
@@ -227,7 +233,7 @@ export function HandoffSheet({
                       <Card style={{ gap: 8 }}>
                         <Detail k="Summary" v={spec.call.summary} />
                         <Detail k="Chain" v={`${network.label} (${spec.call.chainId})`} />
-                        <Detail k="From" v={spec.from} mono />
+                        <Detail k="From" v={spec.from ?? 'Your wallet (any wallet may send this; you confirm which one after)'} mono={!!spec.from} />
                         <Detail k="To" v={spec.call.to} mono />
                         <Detail k="Value" v={`${spec.call.value.toString()} wei`} mono />
                         <Detail k="Data" v={spec.call.data} mono />
