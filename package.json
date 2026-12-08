@@ -1,0 +1,34 @@
+{
+  "name": "zylo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "zylo": "tsx packages/cli/src/index.ts",
+    "mcp": "tsx packages/mcp/src/index.ts",
+    "build:contracts": "forge build",
+    "test:contracts": "forge test",
+    "test:fork": "BSC_RPC_URL=${BSC_RPC_URL:-https://bsc-dataseed.bnbchain.org} forge test --match-path 'contracts/test/fork/*' -vv",
+    "gen:abis": "forge build && tsx packages/sdk/scripts/gen-abis.ts",
+    "typecheck": "tsc -p packages/sdk && tsc -p packages/cli && tsc -p packages/mcp",
+    "test:ts": "vitest run",
+    "e2e:local": "tsx packages/sdk/scripts/e2e-local.ts",
+    "web:dev": "pnpm --filter @zylo/web dev",
+    "web:build": "pnpm --filter @zylo/web build",
+    "mobile:start": "pnpm --filter @zylo/mobile start",
+    "mobile:web": "pnpm --filter @zylo/mobile web",
+    "mobile:export": "pnpm --filter @zylo/mobile export:web",
+    "mobile:typecheck": "pnpm --filter @zylo/mobile typecheck",
+    "mobile:apk": "scripts/build-android-apk.sh"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "viem": "^2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
