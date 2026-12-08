@@ -144,6 +144,7 @@ export function ticketUrl(ticketId: bigint): string | null {
  * contract cannot enumerate channels, so these are the ones the console asks about.
  */
 export const KNOWN_CHANNELS = [
+  { label: 'zylo-agent', name: 'Zylo booking agent' },
   { label: 'mobile', name: 'Guest app' },
   { label: 'claude', name: 'Claude assistant' },
   { label: 'mcp', name: 'MCP tools' },
