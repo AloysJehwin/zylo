@@ -33,6 +33,7 @@ import {
   shortfallMessage,
   type BookingEvent,
   type BookingTarget,
+  type TicketWithEvent,
   type TokenInfo,
 } from '@zylo/sdk';
 import {
@@ -143,7 +144,7 @@ program
 program
   .command('event <eventId>')
   .description('One event: policy, availability, waitlist, return terms, channel stats, details JSON')
-  .option('--channels <labels>', `comma-separated channel labels to count (default ${KNOWN_CHANNELS.join(',')})`)
+  .option('--channels <labels>', `comma-separated channel labels to count (default ${[...KNOWN_CHANNELS].join(',')})`)
   .option('--json', 'machine-readable output')
   .action(async (id: string, o: { channels?: string; json?: boolean }) => {
     const { client, t } = bookingContext();
@@ -207,6 +208,16 @@ program
   });
 
 // --------------------------------------------------------------------------------------- book
+export interface BookFlags {
+  qty: string;
+  channel: string;
+  payWith?: string;
+  maxTotal?: string;
+  from?: string;
+  prepareOnly?: boolean;
+  json?: boolean;
+}
+
 writeOptions(
   program
     .command('book <eventId>')
@@ -215,7 +226,10 @@ writeOptions(
     .option('--channel <label>', 'channel label recorded on-chain (attribution only)', 'cli')
     .option('--pay-with <coin>', 'coin to pay with, symbol or address (required for US-dollar events: USDT, USDC, ...; see zylo stablecoins)')
     .option('--max-total <amount>', 'refuse if the total exceeds this amount of the paying coin (e.g. 0.01 BNB, or 10 for $10)'),
-).action(async (id: string, o: { qty: string; channel: string; payWith?: string; maxTotal?: string; from?: string; prepareOnly?: boolean; json?: boolean }) => {
+).action((id: string, o: BookFlags) => runBook(id, o));
+
+/** `zylo book`: also the hand-off of `zylo ask --book` (same pre-flight, baw preview and typed "yes"). */
+export async function runBook(id: string, o: BookFlags): Promise<void> {
   const ctx = bookingContext();
   await runWrite(ctx, o, async (from) => {
     const e = await getEvent(ctx.client, ctx.t.booking, parseId(id, 'eventId'));
@@ -257,7 +271,7 @@ writeOptions(
       after: () => [`Your tickets: zylo tickets --address ${from}`],
     };
   });
-});
+}
 
 // --------------------------------------------------------------------------------- stablecoins
 program
@@ -312,16 +326,21 @@ program
     const wallet = await resolveAddress(o.address, cfg);
     const tickets = await listTickets(client, t.booking, wallet, { onlyActive: !!o.active });
     if (o.json) return printJson({ wallet, tickets: tickets.map((x) => ({ ...x, eventName: clean(x.eventName, 96) })) });
-    if (!tickets.length) return console.log(`No tickets for ${wallet}.`);
-    const rows = [['TICKET', 'EVENT', 'STATUS', 'PAID', 'STARTS', 'YOU CAN']];
-    for (const x of tickets) {
-      const can = [x.status === 'Active' && x.holder === wallet ? 'check in' : '', x.canReturn ? `return until ${fmtTime(x.returnsCloseAt)}` : '', x.canClaimRefund ? 'claim refund' : '']
-        .filter(Boolean)
-        .join(', ');
-      rows.push([`#${x.ticketId}`, `#${x.eventId} ${clean(x.eventName, 32)}`, x.status, x.price === 0n ? 'free' : formatAmount(x.price, x.paidToken), fmtTime(x.startsAt), can || '—']);
-    }
-    console.log(table(rows));
+    printTickets(wallet, tickets);
   });
+
+/** The `zylo tickets` table (also printed by `zylo ask "my tickets"`). */
+export function printTickets(wallet: Address, tickets: readonly TicketWithEvent[]): void {
+  if (!tickets.length) return console.log(`No tickets for ${wallet}.`);
+  const rows = [['TICKET', 'EVENT', 'STATUS', 'PAID', 'STARTS', 'YOU CAN']];
+  for (const x of tickets) {
+    const can = [x.status === 'Active' && x.holder === wallet ? 'check in' : '', x.canReturn ? `return until ${fmtTime(x.returnsCloseAt)}` : '', x.canClaimRefund ? 'claim refund' : '']
+      .filter(Boolean)
+      .join(', ');
+    rows.push([`#${x.ticketId}`, `#${x.eventId} ${clean(x.eventName, 32)}`, x.status, x.price === 0n ? 'free' : formatAmount(x.price, x.paidToken), fmtTime(x.startsAt), can || '—']);
+  }
+  console.log(table(rows));
+}
 
 program
   .command('ticket <ticketId>')

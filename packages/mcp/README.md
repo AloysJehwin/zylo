@@ -29,6 +29,7 @@ untrusted data.
 | `getEvent` | read | Full policy, return terms (`returns.openUntil`), `settlement.settlesAt` (= max(returns close + 1 s, start − 24 h): when the organizer is paid), the `policy` sentence to show users, seats held by open rooms, channel stats, details JSON |
 | `getAvailability` | read | Seats bookable now, seats reserved for offers, waitlist length |
 | `getBookingAllowance` | read | Agent ID check, how many tickets this wallet holds, how many more it may book, waitlist state |
+| `planBooking` | read | The booking agent: the user's words (`request`) and optional `wallet` → what it understood, the matching event(s), every check the contract will enforce for that wallet (Agent ID, sale, seats, limit, price, balance, refund, details) with ok / warn / fail / unknown, adjustments, a verdict (ready / watch / blocked) and the `prepareBookTicket` arguments (channel `zylo-agent`). Same JSON as `zylo ask --json`; see [docs/AGENT.md](../../docs/AGENT.md) |
 | `prepareBookTicket` | prepare | `book(eventId, qty, channel)` with the exact `msg.value`; optional `maxTotal` budget; default channel `claude` |
 | `getBookingReceipt` | read | Decoded Zylo events of a transaction; report success only on `status: "success"` |
 | `listTickets` | read | A wallet's tickets, with `returnsOpenUntil` = min(returnDeadline, start − 1 s) |

@@ -40,6 +40,7 @@ import { bookingContext, net, printJson, program } from './context.ts';
 import { printReceipt } from './write.ts';
 // Command groups register themselves on `program` (order = help order).
 import './booking.ts';
+import './ask.ts';
 import './room.ts';
 import './checkin.ts';
 import './device.ts';
@@ -51,7 +52,8 @@ program
   .description(
     'Zylo CLI: fair, scalping-resistant booking on BNB Chain for Binance Agent ID holders.\n' +
       'Zylo never signs: it prepares calls and typed data; your own Agentic Wallet (baw) previews and\n' +
-      'executes them only after you type "yes". Every write supports --prepare-only.',
+      'executes them only after you type "yes". Every write supports --prepare-only.\n' +
+      'Start in plain words: zylo ask "book 2 tickets for the community call" --from <wallet>',
   )
   .option('-n, --network <network>', 'bsc | bsc-testnet | local (default: $ZYLO_NETWORK or bsc)');
 

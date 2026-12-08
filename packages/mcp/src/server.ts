@@ -53,6 +53,7 @@ import {
   getUsdStablecoins,
   getWaitlistStatus,
   getZyloReceipt,
+  KNOWN_CHANNELS,
   listEvents,
   listRooms,
   listTickets,
@@ -109,6 +110,8 @@ import {
   type PreparedCall,
   type TokenInfo,
 } from '@zylo/sdk';
+// The booking agent's reads + plan, shared with `zylo ask --json` so both return the same JSON.
+import { askAgent, askJson } from '../../cli/src/agentPlan.ts';
 
 export const SERVER_INSTRUCTIONS = `Zylo: fair, scalping-resistant event booking on BNB Chain for Binance Agent ID holders.
 Read tools are safe. prepare* tools NEVER sign or send: they return an unsigned call, its terms and
@@ -117,6 +120,9 @@ risks, a pre-flight result and the exact \`baw contract-call preview\` arguments
 risks and the wallet's simulation, 3) only after an explicit "yes" run \`baw contract-call execute
 --requestId <id> --json\`, 4) report success only when getBookingReceipt shows status "success".
 Use channel "claude" for bookings you prepare. Never ask for keys, seed phrases or pairing codes.
+For a request in the user's own words ("book 2 tickets for the community call"), start with
+planBooking: it finds the event, checks it for the wallet and returns the prepareBookTicket
+arguments (channel "zylo-agent"). Show the plan and checks before preparing anything.
 Rooms: each friend joins and pays their own share from their own wallet; nobody pays for anyone
 else, and an unfilled room is refunded in full. A linked phone key can only sign door check-ins.
 US-dollar events ("$5"): the guest picks a stablecoin (list_payment_options shows the coins and
@@ -490,7 +496,10 @@ export function createZyloMcpServer(): McpServer {
     },
     safe(async ({ eventId }) => {
       const ctx = context();
-      const [e, channels] = await Promise.all([getEvent(ctx.client, ctx.t.booking, id(eventId)), getChannelStats(ctx.client, ctx.t.booking, id(eventId))]);
+      const [e, channels] = await Promise.all([
+        getEvent(ctx.client, ctx.t.booking, id(eventId)),
+        getChannelStats(ctx.client, ctx.t.booking, id(eventId), [...KNOWN_CHANNELS]),
+      ]);
       const coins = e.anyUsd ? await paymentOptions(ctx.client, ctx.t.booking, e) : null;
       return json({
         ...eventDetail(e),
@@ -529,6 +538,25 @@ export function createZyloMcpServer(): McpServer {
         getWaitlistStatus(ctx.client, ctx.t.booking, id(eventId), addr(wallet)),
       ]);
       return json({ ...a, waitlist: { ...w, offerExpiry: iso(w.offerExpiry) } });
+    }),
+  );
+
+  server.registerTool(
+    'planBooking',
+    {
+      title: 'Plan a booking from the user\'s words',
+      description:
+        'The booking agent. Turns a request in the user\'s words ("book 2 tickets for the community call with BNB", "free events this weekend", "my tickets") into: what it understood, the event(s) it means, and for a booking every check the contract will enforce for this wallet (Agent ID, sale window, seats, per-wallet limit, price ceiling, balance, refund terms, details hash) with ok/warn/fail/unknown, adjustments, a verdict (ready / watch / blocked), the prepareBookTicket arguments (channel "zylo-agent", maxTotal = the planned total) and the equivalent `zylo book` command. Same JSON as `zylo ask --json`; a ready plan with a wallet also carries the unsigned book call as `prepared`, for reference only. Reads only, never sends: show the user the plan and checks, then prepare the booking with prepareBookTicket (pre-flight, any approve step, baw preview).',
+      inputSchema: {
+        request: z.string().trim().min(1).max(500).describe("the user's request, in their own words"),
+        wallet: AddressIn.optional().describe("the user's own Agentic Wallet: adds the Agent ID, limit and balance checks and their tickets"),
+      },
+      annotations: read,
+    },
+    safe(async ({ request, wallet }) => {
+      const ctx = context();
+      const res = await askAgent(ctx, request, { wallet: wallet ? addr(wallet) : null });
+      return json(askJson(res, 'mcp'));
     }),
   );
 

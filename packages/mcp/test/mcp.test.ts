@@ -17,6 +17,7 @@ const EXPECTED_TOOLS = [
   'getEvent',
   'getAvailability',
   'getBookingAllowance',
+  'planBooking',
   'list_payment_options',
   'prepareBookTicket',
   'getBookingReceipt',
@@ -155,6 +156,8 @@ describe('zylo MCP server (stdio)', () => {
       /letters, digits|invalid/i,
     );
     expect(await callExpectingError('getBookingReceipt', { txHash: '0x1234' })).toMatch(/transaction hash|invalid/i);
+    expect(await callExpectingError('planBooking', { request: '   ' })).toMatch(/too small|at least|invalid|>=1/i);
+    expect(await callExpectingError('planBooking', { request: 'my tickets', wallet: 'alice.bnb' })).toMatch(/address/i);
   });
 
   it('reports RPC failures as tool errors instead of crashing', async () => {

@@ -17,6 +17,11 @@ Three products sit on the same contracts:
 - **Assistant and CLI** (`skills/zylo`, `packages/mcp`, `bin/zylo`): the same actions from
   Claude or any MCP client, completed with the guest's own Agentic Wallet.
 
+All three include the **booking agent**: say "book 2 tickets for the community call with BNB"
+and it finds the event, checks everything the contract will enforce for your wallet, and hands
+one booking to your wallet for approval. It never signs or sends. See
+[docs/AGENT.md](docs/AGENT.md).
+
 There are no accounts and no server. A wallet proves who it is by its own signature or
 transaction.
 
@@ -50,6 +55,7 @@ Details: [docs/ROOMS.md](docs/ROOMS.md) (rooms and settlement) and
 | Foundry tests (unit, fuzz, invariant) and fork tests against the real registry | `contracts/test/` |
 | Deploy and demo seed scripts | `contracts/script/` |
 | TypeScript SDK: reads, call preparation, rooms, check-in and sign-in codecs, `baw` bridge | `packages/sdk` |
+| Booking agent: request in plain words → event → checks → plan (no server, no model) | `packages/sdk/src/bookingAgent.ts`, [docs/AGENT.md](docs/AGENT.md) |
 | `zylo` CLI | `packages/cli`, `bin/zylo` |
 | MCP server (read and prepare tools for any assistant) | `packages/mcp` |
 | Claude skill | `skills/zylo/SKILL.md` |
@@ -86,7 +92,15 @@ sharing it after the mainnet deploy (web link, Android APK, EAS) are covered in
 ## Use it from an assistant
 
 The `zylo` skill (`skills/zylo/SKILL.md`) drives the CLI together with the official Binance
-Agentic Wallet skill. Any MCP client can use the read-and-prepare server instead:
+Agentic Wallet skill. It starts each booking request with the booking agent:
+
+```bash
+./bin/zylo ask "book 2 tickets for the community call with bnb" --from <wallet>
+./bin/zylo ask "free events this weekend" --json
+```
+
+Any MCP client can use the read-and-prepare server instead (its `planBooking` tool is the same
+agent):
 
 ```bash
 claude mcp add zylo --env ZYLO_NETWORK=bsc -- /absolute/path/to/Zylo/packages/mcp/bin/zylo-mcp

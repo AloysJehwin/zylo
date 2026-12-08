@@ -79,6 +79,15 @@ What the contract checks every time: that you hold an Agent ID, that sales are o
 seats are left, that you're under the per-wallet limit (counted across the app, assistants
 and the CLI), and that you paid the exact price.
 
+**Or just say it.** On the **Agent** tab, type what you want: "book 2 tickets for the
+community call with BNB", "free events this weekend", "my tickets". The agent finds the event,
+shows each check it ran for your wallet (Agent ID, sale window, seats, your limit, price,
+balance, refund terms) and the total, then hands the booking to your wallet like the **Book**
+button does. It never books without your approval. Ask it to "book as soon as sales open" and
+it keeps checking while the app is open, then shows a banner in the app when you can book.
+From a computer: `zylo ask "book 2 tickets for the community call" --from <your wallet>`.
+Details: [AGENT.md](AGENT.md).
+
 ## 3. Book with friends (rooms)
 
 A room lets 2–6 friends book together, each paying their own share from their own Agent ID
