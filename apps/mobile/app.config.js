@@ -45,9 +45,14 @@ function checkProductionBuild(deployments) {
   }
 }
 
-// Optional EAS project (for Expo Go links via EAS Update and for EAS builds). Run `npx eas-cli init`
-// once, then set EAS_PROJECT_ID (and EXPO_OWNER if the project belongs to an organization).
-const EAS_PROJECT_ID = process.env.EAS_PROJECT_ID?.trim();
+// EAS project (Expo Go links via EAS Update, and EAS builds): @aloysjehwin/zylo, created with
+// `eas init`. EAS_PROJECT_ID and EXPO_OWNER override it for a fork under another Expo account.
+const EAS_PROJECT_ID = process.env.EAS_PROJECT_ID?.trim() || 'fc43b5f1-e431-4640-9bf3-4088a2c77ac8';
+const EXPO_OWNER = process.env.EXPO_OWNER?.trim() || 'aloysjehwin';
+// Expo Go only loads updates published for its own runtime (exposdk:<SDK>). `scripts/publish-expo-go.sh`
+// sets ZYLO_EXPO_GO=1 for that; native builds keep the app-version runtime, so an installed APK
+// never picks up a bundle meant for Expo Go.
+const RUNTIME_VERSION = process.env.ZYLO_EXPO_GO === '1' ? { policy: 'sdkVersion' } : { policy: 'appVersion' };
 
 module.exports = () => {
   const deployments = readDeployments();
@@ -63,10 +68,9 @@ module.exports = () => {
       icon: './assets/icon.png',
       userInterfaceStyle: 'dark',
       backgroundColor: '#0E0F11',
-      ...(process.env.EXPO_OWNER ? { owner: process.env.EXPO_OWNER } : {}),
-      ...(EAS_PROJECT_ID
-        ? { runtimeVersion: { policy: 'appVersion' }, updates: { url: `https://u.expo.dev/${EAS_PROJECT_ID}` } }
-        : {}),
+      owner: EXPO_OWNER,
+      runtimeVersion: RUNTIME_VERSION,
+      updates: { url: `https://u.expo.dev/${EAS_PROJECT_ID}` },
       ios: {
         supportsTablet: false,
         bundleIdentifier: 'app.zylo.guest',
@@ -127,7 +131,7 @@ module.exports = () => {
       extra: {
         deployments,
         deploymentsDir: path.relative(REPO_ROOT, deploymentsDir()) || '.',
-        ...(EAS_PROJECT_ID ? { eas: { projectId: EAS_PROJECT_ID } } : {}),
+        eas: { projectId: EAS_PROJECT_ID },
       },
     },
   };

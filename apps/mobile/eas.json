@@ -4,15 +4,25 @@
     "appVersionSource": "remote"
   },
   "build": {
+    "base": {
+      "node": "24.5.0",
+      "pnpm": "11.25.0",
+      "env": {
+        "EXPO_PUBLIC_ZYLO_NETWORK": "bsc",
+        "EXPO_PUBLIC_APP_URL": "https://zylo-guest.vercel.app"
+      }
+    },
     "preview": {
+      "extends": "base",
       "distribution": "internal",
+      "channel": "production",
       "android": { "buildType": "apk" },
-      "ios": { "simulator": false },
-      "env": { "EXPO_PUBLIC_ZYLO_NETWORK": "bsc" }
+      "ios": { "simulator": false }
     },
     "production": {
+      "extends": "base",
+      "channel": "production",
       "android": { "buildType": "app-bundle" },
-      "env": { "EXPO_PUBLIC_ZYLO_NETWORK": "bsc" },
       "autoIncrement": true
     }
   },
