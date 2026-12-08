@@ -45,7 +45,7 @@ export function ScanOrPaste({
         </div>
       </div>
       {mode === 'scan' ? (
-        <Suspense fallback={<div className="skeleton aspect-square w-full sm:aspect-[4/3]" />}>
+        <Suspense fallback={<div className="skeleton aspect-square w-full max-w-[36rem] sm:aspect-[4/3]" />}>
           <QrScanner onResult={onValue} accept={(t) => prefixes.some((p) => t.trim().startsWith(p))} hint={scanHint} />
         </Suspense>
       ) : (

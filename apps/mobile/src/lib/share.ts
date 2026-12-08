@@ -12,20 +12,12 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** Opens the share sheet; on web without navigator.share, copies instead. Returns what happened. */
-export async function shareText(message: string, title?: string): Promise<'shared' | 'copied' | 'dismissed' | 'failed'> {
-  if (Platform.OS === 'web') {
-    const nav = globalThis.navigator as Navigator | undefined;
-    if (nav?.share) {
-      try {
-        await nav.share({ text: message, ...(title ? { title } : {}) });
-        return 'shared';
-      } catch {
-        return 'dismissed';
-      }
-    }
-    return (await copyText(message)) ? 'copied' : 'failed';
-  }
+/**
+ * The phone's own share sheet, for "More apps" in the app's share sheet (components/ShareSheet).
+ * Nothing calls the browser's share popup: on web this copies instead.
+ */
+export async function systemShare(message: string, title?: string): Promise<'shared' | 'copied' | 'dismissed' | 'failed'> {
+  if (Platform.OS === 'web') return (await copyText(message)) ? 'copied' : 'failed';
   try {
     const r = await Share.share({ message, ...(title ? { title } : {}) });
     return r.action === Share.dismissedAction ? 'dismissed' : 'shared';

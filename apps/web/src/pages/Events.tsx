@@ -111,7 +111,7 @@ function EventList() {
         ) : (
           <ol className="space-y-8">
             {groups.map((g) => (
-              <li key={g.key} className="grid grid-cols-1 gap-3 sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-6">
+              <li key={g.key} className="grid grid-cols-1 gap-3 sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-6 xl:grid-cols-[9rem_minmax(0,1fr)] xl:gap-8">
                 <div className="flex items-baseline gap-2 sm:block sm:pt-3">
                   <p className="font-semibold">
                     {dateParts(g.at).month} {dateParts(g.at).day}
@@ -147,47 +147,66 @@ function EventCard({ event: e, now, coins, onOpen }: { event: ZyloEvent; now: nu
   const paidIn = acceptedCoins(e, coins);
   const phase = phaseOf(e, now);
   const where = [e.display.venue, e.display.city].filter(Boolean).join(', ');
+  const pct = Math.min(100, Math.round((e.held / Math.max(1, e.capacity)) * 100));
+  const extras = [e.roomHeldSeats > 0 ? `${plural(e.roomHeldSeats, 'seat')} in rooms` : '', e.waitlistLength > 0 ? `${e.waitlistLength} waiting` : ''].filter(Boolean).join(' · ');
+  // Phones: details with a small cover on the right. Tablets: cover on the left. Wide screens:
+  // one row per event with booking, price and an arrow in their own columns.
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="card group flex w-full items-start gap-4 p-4 text-left transition-colors hover:bg-[var(--t-surface-2)]"
+      className="card group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-3 p-4 text-left transition-colors hover:bg-[var(--t-surface-2)] sm:p-5 md:grid-cols-[10rem_minmax(0,1fr)] xl:grid-cols-[12rem_minmax(0,1.6fr)_minmax(13rem,1fr)_minmax(9rem,0.6fr)_1.25rem]"
       aria-label={`${e.name}, ${formatDateTime(e.startsAt)}. Open preview`}
     >
-      <div className="min-w-0 flex-1">
+      <Cover theme={e.display.theme} seed={Number(e.eventId)} className="order-last h-20 w-20 sm:h-24 sm:w-24 md:order-none md:aspect-[16/10] md:h-auto md:w-full" rounded="rounded-xl" />
+      <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-2 text-sm text-[var(--t-muted)]">
           <span className="tnum">{dateParts(e.startsAt).time}</span>
           <span className={`chip ${PHASE_TONE[phase]}`}>{PHASE_LABEL[phase]}</span>
         </p>
-        <p className="mt-1.5 text-[1.1rem] font-semibold leading-snug">{e.name}</p>
-        <div className="mt-2 space-y-1 text-sm text-[var(--t-muted)]">
-          {where && (
-            <p className="flex items-center gap-1.5">
-              <Icon name="pin" size={14} /> <span className="truncate">{where}</span>
-            </p>
-          )}
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="ticket" size={14} />
-              <span className="tnum">
-                {e.held}/{e.capacity}
-              </span>{' '}
-              booked
-            </span>
-            {e.roomHeldSeats > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <Icon name="room" size={14} /> {plural(e.roomHeldSeats, 'seat')} in rooms
-              </span>
-            )}
-            {e.waitlistLength > 0 && <span>{e.waitlistLength} waiting</span>}
-            <span>
-              {formatPrice(e)}
-              {paidIn && <span className="text-[var(--t-faint)]"> in {paidIn}</span>}
-            </span>
+        <p className="mt-1.5 text-[1.15rem] font-semibold leading-snug xl:text-[1.3rem]">{e.name}</p>
+        {where && (
+          <p className="mt-1.5 flex items-center gap-1.5 text-sm text-[var(--t-muted)]">
+            <Icon name="pin" size={14} className="shrink-0" /> <span className="truncate">{where}</span>
           </p>
-        </div>
+        )}
+        <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--t-muted)] xl:hidden">
+          <span className="inline-flex items-center gap-1.5">
+            <Icon name="ticket" size={14} />
+            <span className="tnum">
+              {e.held}/{e.capacity}
+            </span>{' '}
+            booked
+          </span>
+          {e.roomHeldSeats > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="room" size={14} /> {plural(e.roomHeldSeats, 'seat')} in rooms
+            </span>
+          )}
+          {e.waitlistLength > 0 && <span>{e.waitlistLength} waiting</span>}
+          <span>
+            {formatPrice(e)}
+            {paidIn && <span className="text-[var(--t-faint)]"> in {paidIn}</span>}
+          </span>
+        </p>
       </div>
-      <Cover theme={e.display.theme} seed={Number(e.eventId)} className="h-20 w-20 shrink-0 sm:h-24 sm:w-24" rounded="rounded-xl" />
+      <div className="min-w-0 max-xl:hidden">
+        <p className="flex items-baseline justify-between gap-3 text-sm">
+          <span className="text-[var(--t-muted)]">Booked</span>
+          <span className="tnum font-semibold">
+            {e.held} / {e.capacity}
+          </span>
+        </p>
+        <div className="meter mt-2" aria-hidden="true">
+          <span style={{ width: `${pct}%` }} />
+        </div>
+        <p className="mt-2 truncate text-xs text-[var(--t-muted)]">{extras || `${pct}% full`}</p>
+      </div>
+      <div className="min-w-0 text-right max-xl:hidden">
+        <p className="tnum font-semibold">{formatPrice(e)}</p>
+        <p className="mt-0.5 truncate text-xs text-[var(--t-faint)]">{paidIn ? `in ${paidIn}` : e.price > 0n ? 'per ticket' : 'no payment'}</p>
+      </div>
+      <Icon name="chevronRight" size={18} className="text-[var(--t-faint)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--t-fg)] max-xl:hidden" />
     </button>
   );
 }

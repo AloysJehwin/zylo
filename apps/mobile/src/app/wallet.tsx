@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { QrCode } from '../components/QrCode';
 import { Screen } from '../components/Screen';
+import { useShareSheet } from '../components/ShareSheet';
 import { Button, EmptyState, Note, Txt } from '../components/ui';
-import { copyText, shareText } from '../lib/share';
+import { copyText } from '../lib/share';
 import { useSession } from '../state/session';
 import { color, radius, space } from '../theme/tokens';
 import { router } from 'expo-router';
@@ -13,6 +14,7 @@ export default function WalletScreen() {
   const { wallet } = useSession();
   const { width } = useWindowDimensions();
   const [copied, setCopied] = useState(false);
+  const shareSheet = useShareSheet();
   if (!wallet) {
     return (
       <Screen back title="My wallet">
@@ -42,7 +44,7 @@ export default function WalletScreen() {
               })
             }
           />
-          <Button title="Share" icon="share" variant="secondary" onPress={() => void shareText(wallet, 'My wallet address')} />
+          <Button title="Share" icon="share" variant="secondary" onPress={() => shareSheet.open(wallet, 'My wallet address')} />
         </View>
         <Note tone="info" icon="eye">
           The QR holds only your public address. Never share a private key or recovery phrase; Zylo will never ask for one.
@@ -51,6 +53,7 @@ export default function WalletScreen() {
           Anyone can see what an address holds on a public chain.
         </Txt>
       </View>
+      {shareSheet.sheet}
     </Screen>
   );
 }

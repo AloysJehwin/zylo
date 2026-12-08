@@ -18,14 +18,15 @@ export function ZyloMark({ className = '', title }: { className?: string; title?
   );
 }
 
-const WIDTH = { narrow: 'max-w-[44rem]', wide: 'max-w-[60rem]', full: 'max-w-6xl' } as const;
+/** The page frame: the whole window, with side padding, up to a 1920px cap for ultra-wide screens. */
+export const FRAME = 'mx-auto w-full max-w-[120rem] px-4 sm:px-6 lg:px-10';
 
 /**
- * Every console page: a minimal centered nav and one centered column. On an event page `tint` is
- * the event theme colour and lights a soft top glow; other pages keep a plain surface and use the
- * console violet only for focus rings and accents.
+ * Every console page: a minimal nav and the page across the whole window. On an event page `tint`
+ * is the event theme colour and lights a soft top glow; other pages keep a plain surface and use
+ * the console violet only for focus rings and accents.
  */
-export function ConsoleShell({ children, tint, width = 'narrow' }: { children: ReactNode; tint?: string; width?: keyof typeof WIDTH }) {
+export function ConsoleShell({ children, tint }: { children: ReactNode; tint?: string }) {
   return (
     <div className={`${tint ? 'page-glow' : 'bg-[var(--t-bg)]'} tinted flex min-h-dvh flex-col`} style={{ '--tint': tint ?? THEMES[0].tint } as CSSProperties}>
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-full focus:bg-[var(--t-primary-bg)] focus:px-4 focus:py-2 focus:text-[var(--t-primary-fg)]">
@@ -33,7 +34,7 @@ export function ConsoleShell({ children, tint, width = 'narrow' }: { children: R
       </a>
       <TopNav />
       <main id="main" className="flex-1">
-        <div className={`mx-auto w-full ${WIDTH[width]} px-4 pb-20 pt-6 sm:px-6 sm:pt-10`}>{children}</div>
+        <div className={`${FRAME} pb-20 pt-6 sm:pt-10`}>{children}</div>
       </main>
       <Footer />
     </div>
@@ -61,7 +62,7 @@ function TopNav() {
   const signedIn = status === 'signed-in';
   return (
     <header className="sticky top-0 z-20 border-b border-transparent backdrop-blur-md [background:color-mix(in_oklab,var(--t-bg)_72%,transparent)]">
-      <div className="mx-auto grid h-14 max-w-6xl grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 sm:px-6">
+      <div className={`${FRAME} grid h-14 grid-cols-[1fr_auto_1fr] items-center gap-2`}>
         <Link to={signedIn ? '/events' : '/'} className="flex items-center gap-2 justify-self-start no-underline" aria-label="Zylo console home">
           <ZyloMark className="h-6 w-6 text-[var(--t-fg)]" />
           <span className="text-[0.95rem] font-semibold tracking-tight max-sm:sr-only">Zylo</span>
@@ -182,7 +183,7 @@ function Footer() {
   const { block, online } = useChainTick();
   return (
     <footer className="mt-auto">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-xs text-[var(--t-faint)] sm:px-6">
+      <div className={`${FRAME} flex flex-wrap items-center justify-between gap-3 py-6 text-xs text-[var(--t-faint)]`}>
         <span className="inline-flex items-center gap-2">
           <span className={`live-dot ${online ? 'text-[var(--t-ok)]' : 'text-[var(--t-bad)]'}`} aria-hidden="true" />
           {network.label}
@@ -216,7 +217,7 @@ export function NotDeployed() {
 
 export function PageLoading() {
   return (
-    <div className="mx-auto max-w-[44rem] space-y-4 px-4 pt-16" role="status" aria-label="Loading">
+    <div className={`${FRAME} space-y-4 pt-16`} role="status" aria-label="Loading">
       <Skeleton className="h-9 w-48" />
       <Skeleton className="h-28" />
       <Skeleton className="h-28" />

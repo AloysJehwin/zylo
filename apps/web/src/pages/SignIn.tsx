@@ -4,6 +4,7 @@ import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 import { Icon } from '../components/Icon.tsx';
 import { ScanOrPaste } from '../components/ScanOrPaste.tsx';
 import { ConsoleShell, NotDeployed, PageLoading } from '../components/Shell.tsx';
+import { Select } from '../components/pickers.tsx';
 import { AddressText, CopyBlock, CopyInline, Note, Segmented } from '../components/ui.tsx';
 import { zyloNetworkFlag } from '../lib/calls.ts';
 import { deployment, network } from '../lib/config.ts';
@@ -302,16 +303,17 @@ function BrowserPath({ nonce, onSigned, busy }: { nonce: Hex; onSigned(p: Signed
             <span className="row-icon">
               <Icon name="clock" />
             </span>
-            <label htmlFor={selectId} className="flex-1 text-sm">
+            <label id={`${selectId}-label`} htmlFor={selectId} className="flex-1 text-sm">
               Stay signed in for
             </label>
-            <select id={selectId} className="input w-auto min-h-0 py-1 text-sm" value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-              {DURATIONS.map((d) => (
-                <option key={d.hours} value={d.hours}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
+            <Select
+              id={selectId}
+              labelledBy={`${selectId}-label`}
+              align="end"
+              value={String(hours)}
+              onChange={(v) => setHours(Number(v))}
+              options={DURATIONS.map((d) => ({ value: String(d.hours), label: d.label }))}
+            />
           </div>
         </div>
       )}

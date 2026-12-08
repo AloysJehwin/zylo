@@ -15,7 +15,8 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { keccak256, stringToHex } from 'viem';
-import { copyText, shareText } from '../lib/share';
+import { copyText } from '../lib/share';
+import { useShareSheet } from './ShareSheet';
 import { haptic } from '../lib/haptics';
 import { color, font, radius, space, type } from '../theme/tokens';
 
@@ -344,6 +345,7 @@ export function Stepper({ value, min, max, onChange, label }: { value: number; m
 
 export function CopyBlock({ label, text, share, mono = true, maxLines }: { label?: string; text: string; share?: boolean; mono?: boolean; maxLines?: number }) {
   const [copied, setCopied] = useState<string | null>(null);
+  const shareSheet = useShareSheet();
   useEffect(() => {
     if (!copied) return;
     const id = setTimeout(() => setCopied(null), 1800);
@@ -364,10 +366,7 @@ export function CopyBlock({ label, text, share, mono = true, maxLines }: { label
             variant="primary"
             icon="share"
             title="Share"
-            onPress={async () => {
-              const r = await shareText(text);
-              if (r === 'copied') setCopied('Copied (no share sheet here)');
-            }}
+            onPress={() => shareSheet.open(text)}
           />
         )}
         <Button
@@ -383,6 +382,7 @@ export function CopyBlock({ label, text, share, mono = true, maxLines }: { label
           </Txt>
         )}
       </View>
+      {share && shareSheet.sheet}
     </View>
   );
 }

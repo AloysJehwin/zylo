@@ -38,7 +38,7 @@ export default function Home() {
   if (status === 'loading') return <PageLoading />;
   if (status === 'signed-in') return <Navigate to={role === 'scanner' ? '/door' : '/events'} replace />;
   return (
-    <ConsoleShell width="wide">
+    <ConsoleShell>
       <section className="grid grid-cols-1 items-center gap-10 pt-4 md:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] md:pt-10">
         <div>
           <p className="chip chip-tint">Organizer console · BNB Chain</p>

@@ -69,6 +69,8 @@ export default function RoomsScreen() {
                 placeholderTextColor={color.textFaint}
                 autoCapitalize="none"
                 autoCorrect={false}
+                autoComplete="off"
+                importantForAutofill="no"
                 accessibilityLabel="Room link"
                 style={{
                   flex: 1,

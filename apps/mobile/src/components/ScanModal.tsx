@@ -108,6 +108,8 @@ export function ScanModal({
               placeholderTextColor={color.textFaint}
               autoCapitalize="none"
               autoCorrect={false}
+              autoComplete="off"
+              importantForAutofill="no"
               style={styles.input}
               accessibilityLabel={pastePlaceholder}
               onSubmitEditing={() => pasted && void submit(pasted, false)}

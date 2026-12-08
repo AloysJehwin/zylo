@@ -38,6 +38,8 @@ export function AddressField({
           placeholderTextColor={color.textFaint}
           autoCapitalize="none"
           autoCorrect={false}
+          autoComplete="off"
+          importantForAutofill="no"
           spellCheck={false}
           autoFocus={autoFocus}
           style={styles.input}

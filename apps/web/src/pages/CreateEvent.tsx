@@ -4,6 +4,7 @@ import { formatUnits, parseEther, type Address } from 'viem';
 import { ActionPanel } from '../components/ActionPanel.tsx';
 import { Icon, type IconName } from '../components/Icon.tsx';
 import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
+import { DateTimeField, Select } from '../components/pickers.tsx';
 import { Cover, humanLeft, Note } from '../components/ui.tsx';
 import { usePrepare } from '../components/usePrepare.ts';
 import { shellQuote, zyloNetworkFlag } from '../lib/calls.ts';
@@ -33,7 +34,7 @@ export default function CreateEvent() {
   useDocumentTitle('Create event · Zylo console');
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
   return (
-    <ConsoleShell width="wide" tint={tintOf(theme)}>
+    <ConsoleShell tint={tintOf(theme)}>
       <RequireSession need="organizer">
         <CreateForm theme={theme} setTheme={setTheme} />
       </RequireSession>
@@ -335,159 +336,179 @@ function CreateForm({ theme, setTheme }: { theme: ThemeId; setTheme(t: ThemeId):
           )}
         </div>
 
-        <div className="rows">
-          <DateRow icon="calendar" label="Starts" value={f.startsAt} onChange={(v) => set('startsAt', v)} error={shown.startsAt} id="ev-start" />
-          <ChoiceRow
-            icon="ticket"
-            label="Sales open"
-            choice={f.salesOpen}
-            options={[
-              ['now', 'Right away'],
-              ['at', 'At a set time'],
-            ]}
-            onChoice={(v) => set('salesOpen', v as Form['salesOpen'])}
-            date={f.salesOpen === 'at' ? f.salesStart : null}
-            onDate={(v) => set('salesStart', v)}
-            error={shown.salesStart}
-          />
-          <ChoiceRow
-            icon="lock"
-            label="Sales close"
-            choice={f.salesClose}
-            options={[
-              ['start', 'When it starts'],
-              ['at', 'At a set time'],
-            ]}
-            onChoice={(v) => set('salesClose', v as Form['salesClose'])}
-            date={f.salesClose === 'at' ? f.salesEnd : null}
-            onDate={(v) => set('salesEnd', v)}
-            error={shown.salesEnd}
-          />
-        </div>
+        {/* Wide screens: when and where on the left, tickets and refunds on the right. */}
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2 xl:gap-8">
+          <div className="min-w-0 space-y-6">
+            <div className="rows">
+              <DateRow icon="calendar" label="Starts" value={f.startsAt} onChange={(v) => set('startsAt', v)} error={shown.startsAt} id="ev-start" />
+              <ChoiceRow
+                icon="ticket"
+                label="Sales open"
+                choice={f.salesOpen}
+                options={[
+                  ['now', 'Right away'],
+                  ['at', 'At a set time'],
+                ]}
+                onChoice={(v) => set('salesOpen', v as Form['salesOpen'])}
+                date={f.salesOpen === 'at' ? f.salesStart : null}
+                onDate={(v) => set('salesStart', v)}
+                error={shown.salesStart}
+              />
+              <ChoiceRow
+                icon="lock"
+                label="Sales close"
+                choice={f.salesClose}
+                options={[
+                  ['start', 'When it starts'],
+                  ['at', 'At a set time'],
+                ]}
+                onChoice={(v) => set('salesClose', v as Form['salesClose'])}
+                date={f.salesClose === 'at' ? f.salesEnd : null}
+                onDate={(v) => set('salesEnd', v)}
+                error={shown.salesEnd}
+              />
+            </div>
 
-        <div className="rows">
-          <TextRow icon="pin" label="Venue" placeholder="Add a venue" value={f.venue} onChange={(v) => set('venue', v)} maxLength={120} />
-          <TextRow icon="map" label="City" placeholder="City" value={f.city} onChange={(v) => set('city', v)} maxLength={80} />
-          <TextRow icon="link" label="Link" placeholder="https://" value={f.url} onChange={(v) => set('url', v)} error={shown.url} maxLength={300} type="url" />
-          <div className="row items-start">
-            <span className="row-icon mt-1.5">
-              <Icon name="text" size={17} />
-            </span>
-            <label htmlFor="ev-desc" className="sr-only">
-              Description
-            </label>
-            <textarea id="ev-desc" rows={3} className="input-bare min-h-[4.5rem] flex-1 resize-y py-1 text-[0.95rem]" placeholder="Add a description" value={f.description} onChange={(e) => set('description', e.target.value)} maxLength={2000} />
-          </div>
-        </div>
-
-        <section aria-labelledby="opts-h">
-          <h2 id="opts-h" className="mb-2 text-sm font-medium text-[var(--t-muted)]">
-            Event options
-          </h2>
-          <div className="rows">
-            <div className="row">
-              <span className="row-icon">
-                <Icon name="coins" size={17} />
-              </span>
-              <label htmlFor="ev-price" className="flex-1 text-[0.95rem]">
-                Ticket price
-              </label>
-              <Toggle label="Free event" checked={f.free} onChange={(v) => set('free', v)} />
-              {!f.free && (
-                <span className="inline-flex items-center gap-1.5">
-                  {d.usd && <span className="text-sm text-[var(--t-muted)]">$</span>}
-                  <input
-                    id="ev-price"
-                    className="input w-24 min-h-0 py-1 text-right tnum"
-                    inputMode="decimal"
-                    value={d.usd ? f.priceUsd : f.price}
-                    onChange={(e) => set(d.usd ? 'priceUsd' : 'price', e.target.value)}
-                    aria-invalid={Boolean(shown.price)}
-                    aria-describedby={offerUsd ? 'ev-currency-hint' : undefined}
-                  />
-                  {!d.usd && <span className="text-sm text-[var(--t-muted)]">BNB</span>}
+            <div className="rows">
+              <TextRow icon="pin" label="Venue" placeholder="Add a venue" value={f.venue} onChange={(v) => set('venue', v)} maxLength={120} />
+              <TextRow icon="map" label="City" placeholder="City" value={f.city} onChange={(v) => set('city', v)} maxLength={80} />
+              <TextRow icon="link" label="Link" placeholder="https://" value={f.url} onChange={(v) => set('url', v)} error={shown.url} maxLength={300} type="url" />
+              <div className="row items-start">
+                <span className="row-icon mt-1.5">
+                  <Icon name="text" size={17} />
                 </span>
-              )}
-            </div>
-            {offerUsd && (
-              <div className="row flex-wrap pl-[3.05rem] text-sm">
-                <div className="min-w-0 flex-1">
-                  <label htmlFor="ev-currency" className="text-[var(--t-muted)]">
-                    Price in
-                  </label>
-                  <p id="ev-currency-hint" className="text-xs text-[var(--t-faint)]">
-                    {d.usd ? (coins && coins.length > 0 ? `Guests pay with ${coinList(coins)}` : 'Guests pay with US-dollar coins') : 'Guests pay in BNB'}
-                  </p>
-                </div>
-                <select id="ev-currency" className="input w-auto min-h-0 py-1 text-sm" value={f.currency} onChange={(e) => set('currency', e.target.value as Form['currency'])}>
-                  <option value="bnb">BNB</option>
-                  <option value="usd">US dollars</option>
-                </select>
-              </div>
-            )}
-            {shown.price && <RowError>{shown.price}</RowError>}
-            <NumberRow icon="users" label="Capacity" suffix="seats" id="ev-cap" value={f.capacity} onChange={(v) => set('capacity', v)} error={shown.capacity} />
-            <NumberRow icon="shield" label="Limit per guest" hint="Per Agent ID, across every channel" suffix="tickets" id="ev-limit" value={f.cap} onChange={(v) => set('cap', v)} error={shown.cap} />
-            <div className="row flex-wrap">
-              <span className="row-icon">
-                <Icon name="undo" size={17} />
-              </span>
-              <label htmlFor="ev-refund" className="flex-1 text-[0.95rem]">
-                Refunds
-              </label>
-              <select id="ev-refund" className="input w-auto min-h-0 py-1 text-sm" value={f.refund} onChange={(e) => set('refund', e.target.value as Form['refund'])}>
-                <option value="preset">Full refund until N hours before start</option>
-                <option value="custom">Refund minus a fee, until a set time</option>
-              </select>
-            </div>
-            {f.refund === 'preset' ? (
-              <div className="row pl-[3.05rem] text-sm">
-                <label htmlFor="ev-hours" className="flex-1 text-[var(--t-muted)]">
-                  Guests get 100% back until
+                <label htmlFor="ev-desc" className="sr-only">
+                  Description
                 </label>
-                <input id="ev-hours" className="input w-20 min-h-0 py-1 text-right tnum" inputMode="decimal" value={f.refundHours} onChange={(e) => set('refundHours', e.target.value)} aria-invalid={Boolean(shown.refundHours)} />
-                <span className="text-[var(--t-muted)]">hours before start</span>
+                <textarea id="ev-desc" rows={3} className="input-bare min-h-[4.5rem] flex-1 resize-y py-1 text-[0.95rem]" placeholder="Add a description" value={f.description} onChange={(e) => set('description', e.target.value)} maxLength={2000} />
               </div>
-            ) : (
-              <>
-                <div className="row pl-[3.05rem] text-sm">
-                  <label htmlFor="ev-fee" className="flex-1 text-[var(--t-muted)]">
-                    Return fee kept
-                  </label>
-                  <input id="ev-fee" className="input w-20 min-h-0 py-1 text-right tnum" inputMode="decimal" value={f.feePct} onChange={(e) => set('feePct', e.target.value)} aria-invalid={Boolean(shown.feePct)} />
-                  <span className="text-[var(--t-muted)]">%</span>
-                </div>
-                <div className="row flex-wrap pl-[3.05rem] text-sm">
-                  <label htmlFor="ev-rd" className="flex-1 text-[var(--t-muted)]">
-                    Returns accepted until
-                  </label>
-                  <input id="ev-rd" type="datetime-local" className="input w-auto min-h-0 py-1 text-sm" value={f.returnDeadline} onChange={(e) => set('returnDeadline', e.target.value)} aria-invalid={Boolean(shown.returnDeadline)} />
-                </div>
-              </>
-            )}
-            {(shown.refundHours || shown.feePct || shown.returnDeadline) && <RowError>{shown.refundHours ?? shown.feePct ?? shown.returnDeadline}</RowError>}
-            <NumberRow icon="hourglass" label="Waitlist offer window" hint="Time a waiting guest has to claim a returned seat" suffix="min" id="ev-offer" value={f.offerMinutes} onChange={(v) => set('offerMinutes', v)} error={shown.offerMinutes} />
-            <div className="row items-start">
-              <span className="row-icon mt-0.5">
-                <Icon name="lock" size={17} />
-              </span>
-              <div className="flex-1">
-                <p className="text-[0.95rem]">You are paid</p>
-                <p className="text-xs text-[var(--t-muted)]">Escrow releases once returns close, and never earlier than 24 hours before the start.</p>
-              </div>
-              <p className="text-right text-sm">
-                {settlesAt !== null && d.startsAt !== null ? (
-                  <>
-                    {formatDateTime(settlesAt)}
-                    <span className="block text-xs text-[var(--t-muted)]">{d.startsAt - settlesAt >= 60 ? `${humanLeft(Math.round((d.startsAt - settlesAt) / 60) * 60)} before the start` : 'at the start'}</span>
-                  </>
-                ) : (
-                  <span className="text-[var(--t-muted)]">—</span>
-                )}
-              </p>
             </div>
           </div>
-        </section>
+
+          <section aria-labelledby="opts-h" className="min-w-0">
+            <h2 id="opts-h" className="mb-2 text-sm font-medium text-[var(--t-muted)]">
+              Event options
+            </h2>
+            <div className="rows">
+              <div className="row">
+                <span className="row-icon">
+                  <Icon name="coins" size={17} />
+                </span>
+                <label htmlFor="ev-price" className="flex-1 text-[0.95rem]">
+                  Ticket price
+                </label>
+                <Toggle label="Free event" checked={f.free} onChange={(v) => set('free', v)} />
+                {!f.free && (
+                  <span className="inline-flex items-center gap-1.5">
+                    {d.usd && <span className="text-sm text-[var(--t-muted)]">$</span>}
+                    <input
+                      id="ev-price"
+                      className="input w-24 min-h-0 py-1 text-right tnum"
+                      inputMode="decimal"
+                      value={d.usd ? f.priceUsd : f.price}
+                      onChange={(e) => set(d.usd ? 'priceUsd' : 'price', e.target.value)}
+                      aria-invalid={Boolean(shown.price)}
+                      aria-describedby={offerUsd ? 'ev-currency-hint' : undefined}
+                      autoComplete="off"
+                    />
+                    {!d.usd && <span className="text-sm text-[var(--t-muted)]">BNB</span>}
+                  </span>
+                )}
+              </div>
+              {offerUsd && (
+                <div className="row flex-wrap pl-[3.05rem] text-sm">
+                  <div className="min-w-0 flex-1">
+                    <label id="ev-currency-label" htmlFor="ev-currency" className="text-[var(--t-muted)]">
+                      Price in
+                    </label>
+                    <p id="ev-currency-hint" className="text-xs text-[var(--t-faint)]">
+                      {d.usd ? (coins && coins.length > 0 ? `Guests pay with ${coinList(coins)}` : 'Guests pay with US-dollar coins') : 'Guests pay in BNB'}
+                    </p>
+                  </div>
+                  <Select<Form['currency']>
+                    id="ev-currency"
+                    labelledBy="ev-currency-label"
+                    align="end"
+                    value={f.currency}
+                    onChange={(v) => set('currency', v)}
+                    options={[
+                      { value: 'bnb', label: 'BNB', description: 'Guests pay in BNB' },
+                      { value: 'usd', label: 'US dollars', description: 'Guests pay with a US-dollar stablecoin' },
+                    ]}
+                  />
+                </div>
+              )}
+              {shown.price && <RowError>{shown.price}</RowError>}
+              <NumberRow icon="users" label="Capacity" suffix="seats" id="ev-cap" value={f.capacity} onChange={(v) => set('capacity', v)} error={shown.capacity} />
+              <NumberRow icon="shield" label="Limit per guest" hint="Per Agent ID, across every channel" suffix="tickets" id="ev-limit" value={f.cap} onChange={(v) => set('cap', v)} error={shown.cap} />
+              <div className="row flex-wrap">
+                <span className="row-icon">
+                  <Icon name="undo" size={17} />
+                </span>
+                <label id="ev-refund-label" htmlFor="ev-refund" className="flex-1 text-[0.95rem]">
+                  Refunds
+                </label>
+                <Select<Form['refund']>
+                  id="ev-refund"
+                  labelledBy="ev-refund-label"
+                  align="end"
+                  value={f.refund}
+                  onChange={(v) => set('refund', v)}
+                  options={[
+                    { value: 'preset', label: 'Full refund until N hours before start', description: 'Guests get everything back until a few hours before' },
+                    { value: 'custom', label: 'Refund minus a fee, until a set time', description: 'You keep a percentage of each return' },
+                  ]}
+                />
+              </div>
+              {f.refund === 'preset' ? (
+                <div className="row pl-[3.05rem] text-sm">
+                  <label htmlFor="ev-hours" className="flex-1 text-[var(--t-muted)]">
+                    Guests get 100% back until
+                  </label>
+                  <input id="ev-hours" className="input w-20 min-h-0 py-1 text-right tnum" inputMode="decimal" value={f.refundHours} onChange={(e) => set('refundHours', e.target.value)} aria-invalid={Boolean(shown.refundHours)} autoComplete="off" />
+                  <span className="text-[var(--t-muted)]">hours before start</span>
+                </div>
+              ) : (
+                <>
+                  <div className="row pl-[3.05rem] text-sm">
+                    <label htmlFor="ev-fee" className="flex-1 text-[var(--t-muted)]">
+                      Return fee kept
+                    </label>
+                    <input id="ev-fee" className="input w-20 min-h-0 py-1 text-right tnum" inputMode="decimal" value={f.feePct} onChange={(e) => set('feePct', e.target.value)} aria-invalid={Boolean(shown.feePct)} autoComplete="off" />
+                    <span className="text-[var(--t-muted)]">%</span>
+                  </div>
+                  <div className="row flex-wrap pl-[3.05rem] text-sm">
+                    <label id="ev-rd-label" htmlFor="ev-rd" className="flex-1 text-[var(--t-muted)]">
+                      Returns accepted until
+                    </label>
+                    <DateTimeField id="ev-rd" labelledBy="ev-rd-label" label="Returns accepted until" value={f.returnDeadline} onChange={(v) => set('returnDeadline', v)} invalid={Boolean(shown.returnDeadline)} />
+                  </div>
+                </>
+              )}
+              {(shown.refundHours || shown.feePct || shown.returnDeadline) && <RowError>{shown.refundHours ?? shown.feePct ?? shown.returnDeadline}</RowError>}
+              <NumberRow icon="hourglass" label="Waitlist offer window" hint="Time a waiting guest has to claim a returned seat" suffix="min" id="ev-offer" value={f.offerMinutes} onChange={(v) => set('offerMinutes', v)} error={shown.offerMinutes} />
+              <div className="row items-start">
+                <span className="row-icon mt-0.5">
+                  <Icon name="lock" size={17} />
+                </span>
+                <div className="flex-1">
+                  <p className="text-[0.95rem]">You are paid</p>
+                  <p className="text-xs text-[var(--t-muted)]">Escrow releases once returns close, and never earlier than 24 hours before the start.</p>
+                </div>
+                <p className="text-right text-sm">
+                  {settlesAt !== null && d.startsAt !== null ? (
+                    <>
+                      {formatDateTime(settlesAt)}
+                      <span className="block text-xs text-[var(--t-muted)]">{d.startsAt - settlesAt >= 60 ? `${humanLeft(Math.round((d.startsAt - settlesAt) / 60) * 60)} before the start` : 'at the start'}</span>
+                    </>
+                  ) : (
+                    <span className="text-[var(--t-muted)]">—</span>
+                  )}
+                </p>
+              </div>
+            </div>
+          </section>
+        </div>
 
         {policyWindow && d.price !== null && refundUntil !== null && (
           <Note tone="info" icon="info">
@@ -588,10 +609,10 @@ function DateRow({ icon, label, value, onChange, error, id }: { icon: IconName; 
         <span className="row-icon">
           <Icon name={icon} size={17} />
         </span>
-        <label htmlFor={id} className="flex-1 text-[0.95rem]">
+        <label id={`${id}-label`} htmlFor={id} className="flex-1 text-[0.95rem]">
           {label}
         </label>
-        <input id={id} type="datetime-local" className="input w-auto min-h-0 py-1 text-sm" value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={Boolean(error)} />
+        <DateTimeField id={id} labelledBy={`${id}-label`} label={label} value={value} onChange={onChange} invalid={Boolean(error)} />
       </div>
       {error && <RowError>{error}</RowError>}
     </>
@@ -624,17 +645,11 @@ function ChoiceRow({
         <span className="row-icon">
           <Icon name={icon} size={17} />
         </span>
-        <label htmlFor={id} className="flex-1 text-[0.95rem]">
+        <label id={`${id}-label`} htmlFor={id} className="flex-1 text-[0.95rem]">
           {label}
         </label>
-        <select id={id} className="input w-auto min-h-0 py-1 text-sm" value={choice} onChange={(e) => onChoice(e.target.value)}>
-          {options.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        {date !== null && <input type="datetime-local" aria-label={`${label}: time`} className="input w-auto min-h-0 py-1 text-sm" value={date} onChange={(e) => onDate(e.target.value)} aria-invalid={Boolean(error)} />}
+        <Select id={id} labelledBy={`${id}-label`} align="end" value={choice} onChange={onChoice} options={options.map(([v, l]) => ({ value: v, label: l }))} />
+        {date !== null && <DateTimeField label={`${label}: time`} value={date} onChange={onDate} invalid={Boolean(error)} />}
       </div>
       {error && <RowError>{error}</RowError>}
     </>
@@ -652,7 +667,7 @@ function TextRow({ icon, label, placeholder, value, onChange, error, maxLength, 
         <label htmlFor={id} className="sr-only">
           {label}
         </label>
-        <input id={id} type={type} className="input-bare flex-1 py-1 text-[0.95rem]" placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} maxLength={maxLength} aria-invalid={Boolean(error)} />
+        <input id={id} type={type} className="input-bare flex-1 py-1 text-[0.95rem]" placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} maxLength={maxLength} aria-invalid={Boolean(error)} autoComplete="off" />
       </div>
       {error && <RowError>{error}</RowError>}
     </>
@@ -672,7 +687,7 @@ function NumberRow({ icon, label, hint, suffix, id, value, onChange, error }: { 
           </label>
           {hint && <p className="text-xs text-[var(--t-muted)]">{hint}</p>}
         </div>
-        <input id={id} className="input w-24 min-h-0 py-1 text-right tnum" inputMode="numeric" value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={Boolean(error)} />
+        <input id={id} className="input w-24 min-h-0 py-1 text-right tnum" inputMode="numeric" value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={Boolean(error)} autoComplete="off" />
         <span className="w-12 text-sm text-[var(--t-muted)]">{suffix}</span>
       </div>
       {error && <RowError>{error}</RowError>}

@@ -4,6 +4,7 @@ import { getAddress, isAddress, type Address, type TransactionReceipt } from 'vi
 import { ActionPanel } from '../components/ActionPanel.tsx';
 import { Icon, type IconName } from '../components/Icon.tsx';
 import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
+import { Select } from '../components/pickers.tsx';
 import { AddressText, Avatar, ConfirmDialog, Countdown, Cover, CopyInline, Empty, humanLeft, LiveNumber, Note, Segmented, Skeleton, Stat, TabPanel, Tabs } from '../components/ui.tsx';
 import { usePrepare } from '../components/usePrepare.ts';
 import { zyloNetworkFlag } from '../lib/calls.ts';
@@ -60,7 +61,7 @@ export default function ManageEvent() {
   useDocumentTitle(ov.data ? `${ov.data.event.name} · Zylo console` : 'Event · Zylo console');
   const tint = ov.data ? tintOf(ov.data.event.display.theme) : undefined;
   return (
-    <ConsoleShell width="wide" tint={tint}>
+    <ConsoleShell tint={tint}>
       <RequireSession need="organizer">
         {id === null ? (
           <Empty title="No such event" icon="calendar">
@@ -197,7 +198,7 @@ function Overview({
   const perCoin = coins !== null && e.anyUsd;
   return (
     <div className="space-y-8">
-      <section aria-label="Numbers" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <section aria-label="Numbers" className="grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-8">
         <Stat label="Booked" icon="ticket" value={<><LiveNumber value={e.held} /> <span className="text-sm font-normal text-[var(--t-muted)]">/ {e.capacity}</span></>} hint={`${pct}% full`} />
         <Stat label="Seats left" icon="users" value={<LiveNumber value={e.available} />} hint="After rooms and waitlist offers" />
         <Stat label="Held by open rooms" icon="room" value={<LiveNumber value={e.roomHeldSeats} />} hint={e.roomHeldSeats > 0 ? 'Released if a room dissolves' : 'No open rooms'} />
@@ -208,35 +209,42 @@ function Overview({
         <Stat label="Withdrawable" icon="coins" value={formatMoney(withdrawable, e.token)} hint={e.canceled ? 'After refunds owed' : now >= e.settlesAt ? 'Unlocked' : `Unlocks in ${humanLeft(e.settlesAt - now)}`} />
       </section>
 
-      <Settlement event={e} withdrawable={withdrawable} />
+      {/* Wide screens: money and sales on the left, actions and the policy on the right. */}
+      <div className="grid grid-cols-1 items-start gap-8 xl:grid-cols-2 xl:gap-10">
+        <div className="min-w-0 space-y-8">
+          <Settlement event={e} withdrawable={withdrawable} />
 
-      {perCoin && coins && <MoneyByCoin event={e} coins={coins} />}
+          {perCoin && coins && <MoneyByCoin event={e} coins={coins} />}
 
-      <section aria-labelledby="ch-h">
-        <h2 id="ch-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
-          Sales by channel
-        </h2>
-        <ChannelBars channels={channels} total={e.totalBooked} />
-      </section>
-
-      <Actions event={e} withdrawable={withdrawable} coins={coins} canAct={canAct} />
-
-      <section aria-labelledby="pol-h">
-        <h2 id="pol-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
-          Published policy
-        </h2>
-        <div className="rows text-sm">
-          <InfoRow icon="undo" label="Refunds" value={policyText(e, formatDateTime, now)} wide />
-          <InfoRow icon="shield" label="Limit per guest" value={`${plural(e.perWalletCap, 'ticket')} per Agent ID, across every channel`} />
-          <InfoRow icon="hourglass" label="Waitlist offer window" value={formatDuration(e.offerWindow || 1800)} />
-          <InfoRow icon="ticket" label="Sales" value={`${formatDateTime(e.salesStart)} → ${formatDateTime(e.salesEnd)}`} />
-          <InfoRow
-            icon="text"
-            label="Details"
-            value={e.details.hashMatches === true ? 'Matches the on-chain hash' : e.details.hashMatches === false ? 'Do not match the on-chain hash' : 'No hash to check'}
-          />
+          <section aria-labelledby="ch-h">
+            <h2 id="ch-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
+              Sales by channel
+            </h2>
+            <ChannelBars channels={channels} total={e.totalBooked} />
+          </section>
         </div>
-      </section>
+
+        <div className="min-w-0 space-y-8">
+          <Actions event={e} withdrawable={withdrawable} coins={coins} canAct={canAct} />
+
+          <section aria-labelledby="pol-h">
+            <h2 id="pol-h" className="mb-3 text-sm font-medium text-[var(--t-muted)]">
+              Published policy
+            </h2>
+            <div className="rows text-sm">
+              <InfoRow icon="undo" label="Refunds" value={policyText(e, formatDateTime, now)} wide />
+              <InfoRow icon="shield" label="Limit per guest" value={`${plural(e.perWalletCap, 'ticket')} per Agent ID, across every channel`} />
+              <InfoRow icon="hourglass" label="Waitlist offer window" value={formatDuration(e.offerWindow || 1800)} />
+              <InfoRow icon="ticket" label="Sales" value={`${formatDateTime(e.salesStart)} → ${formatDateTime(e.salesEnd)}`} />
+              <InfoRow
+                icon="text"
+                label="Details"
+                value={e.details.hashMatches === true ? 'Matches the on-chain hash' : e.details.hashMatches === false ? 'Do not match the on-chain hash' : 'No hash to check'}
+              />
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
   );
 }
@@ -712,7 +720,7 @@ function Guests({ event: e }: { event: ZyloEvent }) {
             Search by wallet or ticket number
           </label>
           <Icon name="search" size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--t-faint)]" />
-          <input id={searchId} className="input min-h-0 py-1.5 pl-8 text-sm" placeholder="Wallet or ticket #" value={q} onChange={(ev) => setQ(ev.target.value)} />
+          <input id={searchId} className="input min-h-0 py-1.5 pl-8 text-sm" placeholder="Wallet or ticket #" value={q} onChange={(ev) => setQ(ev.target.value)} autoComplete="off" spellCheck={false} />
         </div>
         <button type="button" className="btn btn-secondary btn-sm" onClick={download}>
           <Icon name="download" size={14} /> CSV
@@ -830,7 +838,7 @@ function Rooms({ event: e, accepted }: { event: ZyloEvent; accepted: TokenInfo[]
         />
         <p className="text-sm text-[var(--t-muted)]">{plural(e.roomHeldSeats, 'seat')} held by open rooms</p>
       </div>
-      <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
         {shown.map((r) => (
           <li key={r.roomId.toString()}>
             <RoomCard room={r} token={e.token} accepted={accepted} />
@@ -985,13 +993,20 @@ function Staff({ event: e, canAct }: { event: ZyloEvent; canAct: boolean }) {
               <input id={inputId} className="input font-mono text-sm" placeholder="0x…" value={draft} onChange={(ev) => setDraft(ev.target.value)} spellCheck={false} autoComplete="off" aria-invalid={draft.trim() !== '' && !valid} />
             </div>
             <div>
-              <label htmlFor={scopeId} className="field-label">
+              <label id={`${scopeId}-label`} htmlFor={scopeId} className="field-label">
                 For
               </label>
-              <select id={scopeId} className="input w-auto" value={scope} onChange={(ev) => setScope(ev.target.value as 'event' | 'all')}>
-                <option value="event">This event</option>
-                <option value="all">All my events</option>
-              </select>
+              <Select<'event' | 'all'>
+                id={scopeId}
+                labelledBy={`${scopeId}-label`}
+                className="input w-auto min-w-[11rem]"
+                value={scope}
+                onChange={setScope}
+                options={[
+                  { value: 'event', label: 'This event', description: `Only event #${e.eventId}` },
+                  { value: 'all', label: 'All my events', description: 'Every event you organize, now and later' },
+                ]}
+              />
             </div>
             <button type="submit" className="btn btn-primary" disabled={!valid || prep.state.kind === 'checking'}>
               Add

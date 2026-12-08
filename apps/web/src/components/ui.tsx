@@ -5,6 +5,7 @@ import { countdown, dateParts, shortAddress, shortHex } from '../lib/format.ts';
 import { useCopy, useNow } from '../lib/hooks.tsx';
 import { coverStyle, type ThemeId } from '../lib/themes.ts';
 import { Icon, type IconName } from './Icon.tsx';
+import { Tip } from './pickers.tsx';
 
 export function CopyBlock({ label, text, hint }: { label?: string; text: string; hint?: ReactNode }) {
   const [copied, copy] = useCopy();
@@ -36,41 +37,47 @@ export function CopyBlock({ label, text, hint }: { label?: string; text: string;
 export function CopyInline({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, copy] = useCopy();
   return (
-    <button
-      type="button"
-      onClick={() => copy('x', text)}
-      className="inline-grid h-7 w-7 place-items-center rounded-full text-[var(--t-muted)] hover:bg-[var(--t-surface-2)] hover:text-[var(--t-fg)]"
-      aria-label={label}
-      title={label}
-    >
-      <Icon name={copied ? 'check' : 'copy'} size={14} />
-      <span className="sr-only" aria-live="polite">
-        {copied ? 'Copied' : ''}
-      </span>
-    </button>
+    <Tip text={copied ? 'Copied' : label}>
+      <button
+        type="button"
+        onClick={() => copy('x', text)}
+        className="inline-grid h-7 w-7 place-items-center rounded-full text-[var(--t-muted)] hover:bg-[var(--t-surface-2)] hover:text-[var(--t-fg)]"
+        aria-label={label}
+      >
+        <Icon name={copied ? 'check' : 'copy'} size={14} />
+        <span className="sr-only" aria-live="polite">
+          {copied ? 'Copied' : ''}
+        </span>
+      </button>
+    </Tip>
   );
 }
 
 export function AddressText({ address, chars = 4, link = true }: { address: Address | string; chars?: number; link?: boolean }) {
   const url = link ? addressUrl(address) : null;
-  const text = (
-    <span className="font-mono tnum text-[0.92em]" title={address}>
-      {shortAddress(address, chars)}
-    </span>
-  );
-  return url ? (
-    <a href={url} target="_blank" rel="noreferrer" className="underline decoration-[var(--t-rule-strong)] hover:decoration-current">
-      {text}
-    </a>
-  ) : (
-    text
+  const text = <span className="font-mono tnum text-[0.92em]">{shortAddress(address, chars)}</span>;
+  return (
+    <Tip text={address} mono>
+      {url ? (
+        <a href={url} target="_blank" rel="noreferrer" className="underline decoration-[var(--t-rule-strong)] hover:decoration-current">
+          {text}
+        </a>
+      ) : (
+        text
+      )}
+    </Tip>
   );
 }
 
 export function TxLink({ hash, children }: { hash: string; children?: ReactNode }) {
   const url = txUrl(hash);
   const label = children ?? <span className="font-mono">{shortHex(hash)}</span>;
-  if (!url) return <span title={hash}>{label}</span>;
+  if (!url)
+    return (
+      <Tip text={hash} mono>
+        <span>{label}</span>
+      </Tip>
+    );
   return (
     <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline hover:no-underline">
       {label}
@@ -293,7 +300,7 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
   );
 }
 
-/** Native modal dialog used for destructive confirmations. */
+/** Modal dialog (styled <dialog>) used for destructive confirmations. */
 export function ConfirmDialog({
   open,
   title,

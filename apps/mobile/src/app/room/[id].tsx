@@ -11,7 +11,7 @@ import { Avatar, Button, Card, Chip, CopyBlock, EmptyState, ListGroup, ListRow, 
 import { deployment, roomShareLink } from '../../config/network';
 import { formatDateTime, parseId, sameAddress, shortAddress } from '../../lib/format';
 import { coinAt, money, paidIn } from '../../lib/money';
-import { shareText } from '../../lib/share';
+import { useShareSheet } from '../../components/ShareSheet';
 import { useHandoff } from '../../state/handoff';
 import { usePayWith } from '../../state/payWith';
 import { useCanDissolve, useEvent, useRoom, useRoomsSupported } from '../../state/queries';
@@ -32,7 +32,7 @@ export default function RoomScreen() {
   const r = room.data;
   const ev = useEvent(r?.eventId ?? null);
   const e = ev.data;
-  const [shareNote, setShareNote] = useState<string | null>(null);
+  const shareSheet = useShareSheet();
   const dissolvable = useCanDissolve(roomId, wallet, roomsOk.data === true && r?.status === 'Open');
   // Joining pays one seat (the price fixed when the room opened) to ZyloRooms, in the coin you pick.
   const pay = usePayWith(e, wallet, deployment?.rooms ?? null, r?.pricePerSeat ?? 0n);
@@ -221,9 +221,9 @@ export default function RoomScreen() {
               title="Share invite"
               icon="share"
               variant="secondary"
-              onPress={() => void shareText(share, `Room #${r.roomId}`).then((res) => setShareNote(res === 'copied' ? 'Invite copied. Paste it to your friends.' : res === 'failed' ? 'Couldn’t share. Copy the link above instead.' : null))}
+              onPress={() => shareSheet.open(share, `Room #${r.roomId}`)}
             />
-            {shareNote && <Txt variant="small" style={{ color: color.ok }}>{shareNote}</Txt>}
+            {shareSheet.sheet}
             <Txt variant="small">Friends open the link (or paste it on the Rooms tab), then join from their own wallet.</Txt>
           </View>
         </>

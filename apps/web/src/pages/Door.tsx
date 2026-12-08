@@ -6,6 +6,7 @@ import { Icon } from '../components/Icon.tsx';
 import { QrCode } from '../components/QrCode.tsx';
 import { ScanOrPaste } from '../components/ScanOrPaste.tsx';
 import { ConsoleShell, RequireSession } from '../components/Shell.tsx';
+import { Select } from '../components/pickers.tsx';
 import { AddressText, CopyBlock, Countdown, Cover, Empty, LiveNumber, Note, Segmented, Skeleton, TabPanel, Tabs } from '../components/ui.tsx';
 import { usePrepare } from '../components/usePrepare.ts';
 import { zyloNetworkFlag } from '../lib/calls.ts';
@@ -103,7 +104,7 @@ export default function Door() {
   useDocumentTitle('Door · Zylo console');
   const [tint, setTint] = useState<string | undefined>();
   return (
-    <ConsoleShell width="wide" tint={tint}>
+    <ConsoleShell tint={tint}>
       <RequireSession>
         <DoorPage onTint={setTint} />
       </RequireSession>
@@ -189,17 +190,24 @@ function DoorPage({ onTint }: { onTint(t: string | undefined): void }) {
       <header className="flex flex-wrap items-center gap-4">
         <Cover theme={event.display.theme} seed={Number(event.eventId)} className="h-16 w-16 shrink-0" rounded="rounded-xl" />
         <div className="min-w-[min(100%,14rem)] flex-1">
-          <label htmlFor={selectId} className="text-xs text-[var(--t-muted)]">
+          <label id={`${selectId}-label`} htmlFor={selectId} className="text-xs text-[var(--t-muted)]">
             Door for
           </label>
-          <select id={selectId} className="input-bare display block w-full max-w-full truncate text-[1.6rem] sm:text-[2rem]" value={event.eventId.toString()} onChange={(e) => choose(e.target.value)}>
-            {list.map((e) => (
-              <option key={e.eventId.toString()} value={e.eventId.toString()}>
-                {e.name}
-                {e.canceled ? ' (canceled)' : ''}
-              </option>
-            ))}
-          </select>
+          <div>
+            <Select
+              id={selectId}
+              labelledBy={`${selectId}-label`}
+              className="input-bare display w-auto max-w-full text-[1.6rem] sm:text-[2rem]"
+              chevron={22}
+              value={event.eventId.toString()}
+              onChange={choose}
+              options={list.map((e) => ({
+                value: e.eventId.toString(),
+                label: `${e.name}${e.canceled ? ' (canceled)' : ''}`,
+                description: `#${e.eventId} · ${formatDateTime(e.startsAt)} · ${e.redeemed} checked in`,
+              }))}
+            />
+          </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-[var(--t-muted)]">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="calendar" size={14} /> {formatDateTime(event.startsAt)}
