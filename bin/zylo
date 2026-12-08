@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run the Zylo CLI from a checkout: ./bin/zylo doctor   (or symlink into your PATH)
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$DIR/node_modules/.bin/tsx" "$DIR/packages/cli/src/index.ts" "$@"
