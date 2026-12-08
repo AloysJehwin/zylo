@@ -1,0 +1,696 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "Source Serif Pro", Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+/* ------------------------------------------------------------------ tokens */
+/*
+ * One console vocabulary. Every component reads --t-* tokens; the page tint (--tint) comes
+ * from the event theme and colours the top glow, focus rings, progress and selection.
+ */
+
+:root,
+.console-dark {
+  --tint: #8b7cf6;
+  --t-bg: #101114;
+  --t-elevated: #17181c;
+  --t-surface: rgb(255 255 255 / 0.045);
+  --t-surface-2: rgb(255 255 255 / 0.075);
+  --t-surface-3: rgb(255 255 255 / 0.11);
+  --t-sunken: rgb(0 0 0 / 0.28);
+  --t-fg: #f3f3f5;
+  --t-muted: rgb(243 243 245 / 0.66);
+  --t-faint: rgb(243 243 245 / 0.53);
+  --t-rule: rgb(255 255 255 / 0.085);
+  --t-rule-strong: rgb(255 255 255 / 0.16);
+  --t-primary-bg: #f3f3f5;
+  --t-primary-fg: #121316;
+  --t-code-bg: rgb(0 0 0 / 0.34);
+  --t-code-fg: #e9e9ee;
+  --t-ok: #4fe0a0;
+  --t-ok-bg: rgb(79 224 160 / 0.11);
+  --t-bad: #ff7b78;
+  --t-bad-bg: rgb(255 123 120 / 0.12);
+  --t-warn: #ffc163;
+  --t-warn-bg: rgb(255 193 99 / 0.12);
+  --t-radius: 16px;
+  --t-radius-sm: 10px;
+  color-scheme: dark;
+}
+
+.console-light {
+  --t-bg: #f6f6f7;
+  --t-elevated: #ffffff;
+  --t-surface: rgb(255 255 255 / 0.82);
+  --t-surface-2: rgb(17 18 22 / 0.05);
+  --t-surface-3: rgb(17 18 22 / 0.09);
+  --t-sunken: rgb(17 18 22 / 0.04);
+  --t-fg: #141519;
+  --t-muted: rgb(20 21 25 / 0.7);
+  --t-faint: rgb(20 21 25 / 0.6);
+  --t-rule: rgb(20 21 25 / 0.09);
+  --t-rule-strong: rgb(20 21 25 / 0.18);
+  --t-primary-bg: #141519;
+  --t-primary-fg: #ffffff;
+  --t-code-bg: rgb(20 21 25 / 0.05);
+  --t-code-fg: #1d1f25;
+  --t-ok: #0d7a4c;
+  --t-ok-bg: rgb(13 122 76 / 0.09);
+  --t-bad: #c0281f;
+  --t-bad-bg: rgb(192 40 31 / 0.08);
+  --t-warn: #8a5300;
+  --t-warn-bg: rgb(138 83 0 / 0.09);
+  color-scheme: light;
+}
+
+/*
+ * Tokens derived from --tint are re-declared on every .tinted element: custom properties resolve
+ * where they are declared, so a page that sets its own --tint needs its own copies.
+ */
+:root,
+.tinted {
+  --t-accent: color-mix(in oklab, var(--tint) 78%, white);
+  --t-focus: color-mix(in oklab, var(--tint) 70%, white);
+  --t-glow: color-mix(in oklab, var(--tint) 26%, transparent);
+}
+.console-light,
+.console-light .tinted {
+  --t-accent: color-mix(in oklab, var(--tint) 80%, black);
+  --t-focus: color-mix(in oklab, var(--tint) 78%, black);
+  --t-glow: color-mix(in oklab, var(--tint) 22%, transparent);
+}
+
+/* ------------------------------------------------------------------ base */
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    scrollbar-color: var(--t-rule-strong) transparent;
+  }
+  body {
+    margin: 0;
+    background: var(--t-bg);
+    color: var(--t-fg);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--tint) 45%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--t-focus);
+    outline-offset: 2px;
+  }
+  a {
+    color: inherit;
+    text-underline-offset: 0.2em;
+    text-decoration-thickness: 1px;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  .tnum,
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ page */
+
+/* The soft glow at the top of every page, tinted by the current event theme. */
+.page-glow {
+  background:
+    radial-gradient(70rem 26rem at 50% -9rem, var(--t-glow), transparent 72%),
+    var(--t-bg);
+  background-repeat: no-repeat;
+  transition: background 400ms ease-out;
+}
+
+.display {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  line-height: 1.08;
+}
+
+/* ------------------------------------------------------------------ components */
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 2.5rem;
+    padding: 0.5rem 1.05rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-size: 0.9375rem;
+    font-weight: 560;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    text-decoration: none;
+    transition:
+      background-color 140ms ease-out,
+      border-color 140ms ease-out,
+      color 140ms ease-out,
+      opacity 140ms ease-out,
+      transform 120ms ease-out;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.42;
+  }
+  .btn-primary {
+    background: var(--t-primary-bg);
+    color: var(--t-primary-fg);
+  }
+  .btn-primary:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+  .btn-secondary {
+    background: var(--t-surface-2);
+    color: var(--t-fg);
+    border-color: var(--t-rule);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--t-surface-3);
+  }
+  .btn-ghost {
+    background: transparent;
+    color: var(--t-muted);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    color: var(--t-fg);
+    background: var(--t-surface-2);
+  }
+  .btn-danger {
+    background: var(--t-bad-bg);
+    color: var(--t-bad);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--t-bad) 20%, transparent);
+  }
+  .btn-sm {
+    min-height: 2rem;
+    padding: 0.3rem 0.8rem;
+    font-size: 0.8125rem;
+  }
+  .btn-lg {
+    min-height: 3rem;
+    padding: 0.7rem 1.4rem;
+    font-size: 1rem;
+  }
+  .btn-icon {
+    min-height: 2.25rem;
+    width: 2.25rem;
+    padding: 0;
+  }
+
+  .card {
+    background: var(--t-surface);
+    border: 1px solid var(--t-rule);
+    border-radius: var(--t-radius);
+  }
+  .console-light .card {
+    box-shadow: 0 1px 2px rgb(20 21 25 / 0.04);
+  }
+
+  /* Option rows: icon · label · value, hairline separators. */
+  .rows {
+    background: var(--t-surface);
+    border: 1px solid var(--t-rule);
+    border-radius: var(--t-radius);
+    overflow: hidden;
+  }
+  .rows > * + * {
+    border-top: 1px solid var(--t-rule);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    min-height: 3.25rem;
+    padding: 0.6rem 1rem;
+  }
+  .row-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 1.25rem;
+    color: var(--t-muted);
+  }
+  button.row {
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    transition: background-color 140ms ease-out;
+  }
+  button.row:hover {
+    background: var(--t-surface-2);
+  }
+
+  .field-label {
+    display: block;
+    font-size: 0.8125rem;
+    font-weight: 560;
+    color: var(--t-muted);
+    margin-bottom: 0.35rem;
+  }
+  .field-hint {
+    font-size: 0.8125rem;
+    color: var(--t-muted);
+    margin-top: 0.3rem;
+  }
+  .input {
+    width: 100%;
+    min-height: 2.6rem;
+    padding: 0.5rem 0.8rem;
+    border-radius: var(--t-radius-sm);
+    border: 1px solid var(--t-rule);
+    background: var(--t-surface-2);
+    color: var(--t-fg);
+    transition:
+      border-color 140ms ease-out,
+      background-color 140ms ease-out;
+  }
+  .input::placeholder {
+    color: var(--t-faint);
+  }
+  .input:hover {
+    border-color: var(--t-rule-strong);
+  }
+  .input:focus-visible {
+    outline: none;
+    border-color: var(--t-focus);
+    background: var(--t-surface-3);
+  }
+  .input[aria-invalid="true"] {
+    border-color: var(--t-bad);
+  }
+  textarea.input {
+    min-height: 6rem;
+    resize: vertical;
+  }
+  select.input {
+    appearance: none;
+    padding-right: 2.2rem;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position:
+      calc(100% - 1.05rem) 52%,
+      calc(100% - 0.75rem) 52%;
+    background-size:
+      0.3rem 0.3rem,
+      0.3rem 0.3rem;
+    background-repeat: no-repeat;
+  }
+  /* A bare input that sits inside a row or a title (no box until focused). */
+  .input-bare {
+    width: 100%;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 0.15rem 0.25rem;
+    color: var(--t-fg);
+  }
+  .input-bare::placeholder {
+    color: var(--t-faint);
+  }
+  .input-bare:focus-visible {
+    outline: none;
+    background: var(--t-surface-2);
+  }
+
+  .code-block {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.55;
+    background: var(--t-code-bg);
+    color: var(--t-code-fg);
+    border: 1px solid var(--t-rule);
+    border-radius: var(--t-radius-sm);
+    padding: 0.8rem 0.95rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+    overflow-wrap: anywhere;
+  }
+
+  .note {
+    border-radius: var(--t-radius-sm);
+    padding: 0.7rem 0.9rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+  .note-ok {
+    background: var(--t-ok-bg);
+    color: var(--t-ok);
+  }
+  .note-bad {
+    background: var(--t-bad-bg);
+    color: var(--t-bad);
+  }
+  .note-warn {
+    background: var(--t-warn-bg);
+    color: var(--t-warn);
+  }
+  .note-info {
+    background: var(--t-surface-2);
+    color: var(--t-fg);
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.12rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 560;
+    line-height: 1.5;
+    white-space: nowrap;
+    background: var(--t-surface-2);
+    color: var(--t-muted);
+  }
+  .chip-ok {
+    background: var(--t-ok-bg);
+    color: var(--t-ok);
+  }
+  .chip-bad {
+    background: var(--t-bad-bg);
+    color: var(--t-bad);
+  }
+  .chip-warn {
+    background: var(--t-warn-bg);
+    color: var(--t-warn);
+  }
+  .chip-tint {
+    background: color-mix(in oklab, var(--tint) 18%, transparent);
+    color: var(--t-accent);
+  }
+
+  /* Segmented pill control (Upcoming / Past, filters). */
+  .seg {
+    display: inline-flex;
+    gap: 0.15rem;
+    padding: 0.2rem;
+    border-radius: 999px;
+    background: var(--t-surface-2);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .seg > button {
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 999px;
+    padding: 0.32rem 0.85rem;
+    font-size: 0.8125rem;
+    font-weight: 560;
+    color: var(--t-muted);
+    background: transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease-out,
+      color 140ms ease-out;
+  }
+  .seg > button:hover {
+    color: var(--t-fg);
+  }
+  .seg > button[aria-pressed="true"],
+  .seg > button[aria-selected="true"] {
+    background: var(--t-surface-3);
+    color: var(--t-fg);
+  }
+
+  .tab-list {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--t-rule);
+  }
+  .tab {
+    position: relative;
+    padding: 0.65rem 0.75rem;
+    font-weight: 560;
+    font-size: 0.9rem;
+    color: var(--t-muted);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab:hover {
+    color: var(--t-fg);
+  }
+  .tab[aria-selected="true"] {
+    color: var(--t-fg);
+  }
+  .tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0.6rem;
+    right: 0.6rem;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--t-fg);
+  }
+
+  .skeleton {
+    background: linear-gradient(90deg, var(--t-surface) 0%, var(--t-surface-3) 50%, var(--t-surface) 100%);
+    background-size: 200% 100%;
+    animation: skeleton 1.4s ease-in-out infinite;
+    border-radius: var(--t-radius-sm);
+  }
+
+  /* Calendar chip: month over day. */
+  .date-chip {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    flex: none;
+    width: 2.75rem;
+    overflow: hidden;
+    border: 1px solid var(--t-rule);
+    border-radius: 10px;
+    background: var(--t-surface);
+    line-height: 1;
+  }
+  .date-chip > span:first-child {
+    width: 100%;
+    padding: 0.22rem 0;
+    text-align: center;
+    font-size: 0.625rem;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--t-muted);
+    background: var(--t-surface-2);
+  }
+  .date-chip > span:last-child {
+    padding: 0.3rem 0 0.38rem;
+    font-size: 1.05rem;
+    font-weight: 650;
+  }
+
+  .meter {
+    height: 0.375rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--t-surface-3);
+  }
+  .meter > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--t-accent);
+    transition: width 600ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+/* ------------------------------------------------------------------ sheet */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgb(0 0 0 / 0.45);
+  animation: fade-in 180ms ease-out;
+}
+.sheet {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 41;
+  width: min(30rem, 100vw);
+  overflow-y: auto;
+  background: var(--t-elevated);
+  border-left: 1px solid var(--t-rule);
+  box-shadow: -24px 0 60px rgb(0 0 0 / 0.35);
+  animation: sheet-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Native <dialog> for destructive confirmations (preflight zeroes the UA's margin: auto). */
+.modal {
+  margin: auto;
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--t-rule-strong);
+  border-radius: var(--t-radius);
+  background: var(--t-elevated);
+  color: var(--t-fg);
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.45);
+}
+.modal[open] {
+  animation: rise-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.modal::backdrop {
+  background: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.5rem);
+  z-index: 30;
+  min-width: 16rem;
+  padding: 0.35rem;
+  border-radius: 14px;
+  background: var(--t-elevated);
+  border: 1px solid var(--t-rule);
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+  animation: rise-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+dialog.modal {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--t-rule);
+  border-radius: var(--t-radius);
+  background: var(--t-elevated);
+  color: var(--t-fg);
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.5);
+}
+dialog.modal::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+/* ------------------------------------------------------------------ motion */
+
+@keyframes skeleton {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* A static status dot; `.is-busy` pulses it only while something is actually in progress. */
+.live-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: currentColor;
+}
+.live-dot.is-busy {
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+@keyframes count-flash {
+  0% {
+    color: var(--t-accent);
+  }
+  100% {
+    color: inherit;
+  }
+}
+
+.count-flash {
+  animation: count-flash 1.2s ease-out;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.rise-in {
+  animation: rise-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateX(2.5rem);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
