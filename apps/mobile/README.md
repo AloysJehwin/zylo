@@ -121,8 +121,10 @@ Three ways to hand it out, from least to most setup:
 
    It builds both for `bsc` (the guest app with `expo export --clear` and
    `EXPO_PUBLIC_APP_URL=https://zylo-guest.vercel.app`), deploys them to Vercel production and
-   checks that the live URLs answer. It refuses to run until `contracts/deployments/56.json`
-   exists, and needs the Vercel CLI logged in once (`npx vercel login`, you run it).
+   checks that every built file comes back unchanged. It uploads each build as a prebuilt output
+   because a plain upload drops the `node_modules` paths Expo uses for fonts and icons. It refuses
+   to run until `contracts/deployments/56.json` exists, and needs the Vercel CLI logged in once
+   (`npx vercel login`, you run it).
    `apps/mobile/vercel.json` and `apps/web/vercel.json` serve `index.html` for every unknown path,
    so deep links such as `/room/12` open directly. Any other static host works too: export with
    `EXPO_PUBLIC_ZYLO_NETWORK=bsc pnpm mobile:export` and serve `apps/mobile/dist` as a

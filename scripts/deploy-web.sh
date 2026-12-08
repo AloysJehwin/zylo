@@ -107,12 +107,90 @@ fi
 # --- build + deploy ----------------------------------------------------------------------------
 if [[ $PROD -eq 1 ]]; then TARGET=(--prod); else TARGET=(--target preview); fi
 
+STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/zylo-deploy-web.XXXXXX")"
+trap 'rm -rf "$STAGE_ROOT"' EXIT
+
+# The sites go up as prebuilt Build Output API folders (.vercel/output/static + config.json), not
+# as plain folders: Vercel's upload and its remote static build both skip every path containing
+# node_modules or .pnp*, and Expo's web export keeps fonts and images under
+# assets/__node_modules/.pnpm/<package>/node_modules/... A plain upload would serve index.html
+# for those files. The routes come from the app's vercel.json (rewrites and headers).
+#
+# stage <app dir> <dist dir> <stage dir>
+stage() {
+  local app="$1" dist="$2" out="$3/.vercel/output"
+  mkdir -p "$out"
+  cp -R "$dist" "$out/static"
+  node -e '
+    const fs = require("node:fs");
+    const [vercelJson, configJson] = process.argv.slice(1);
+    const v = JSON.parse(fs.readFileSync(vercelJson, "utf8"));
+    // Only simple sources like "/(.*)" or "/assets/(.*)": they read the same as a regex.
+    const src = (s) => {
+      if (!/^(\/[A-Za-z0-9_-]+)*\/\(\.\*\)$/.test(s)) throw new Error(vercelJson + ": unsupported source " + s);
+      return "^" + s + "$";
+    };
+    const routes = [
+      ...(v.headers ?? []).map((h) => ({
+        src: src(h.source),
+        headers: Object.fromEntries(h.headers.map((x) => [x.key, x.value])),
+        continue: true,
+      })),
+      { handle: "filesystem" },
+      ...(v.rewrites ?? []).map((r) => ({ src: src(r.source), dest: r.destination })),
+    ];
+    fs.writeFileSync(configJson, JSON.stringify({ version: 3, routes }, null, 2) + "\n");
+  ' "$app/vercel.json" "$out/config.json"
+}
+
+# Every built file must come back byte for byte; a missing file would get index.html instead.
+# check_files <dist dir> <url>
+check_files() {
+  node -e '
+    const fs = require("node:fs"), path = require("node:path");
+    const [dist, base] = process.argv.slice(1);
+    const files = [];
+    (function walk(dir) {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else files.push(path.relative(dist, p).split(path.sep).join("/"));
+      }
+    })(dist);
+    const bad = [];
+    let next = 0;
+    async function worker() {
+      while (next < files.length) {
+        const rel = files[next++];
+        const url = base + "/" + rel.split("/").map(encodeURIComponent).join("/");
+        try {
+          const res = await fetch(url);
+          const body = Buffer.from(await res.arrayBuffer());
+          const local = fs.readFileSync(path.join(dist, rel));
+          if (res.status !== 200 || !body.equals(local)) bad.push(rel + " (" + res.status + ", " + body.length + " bytes)");
+        } catch (e) {
+          bad.push(rel + " (" + e.message + ")");
+        }
+      }
+    }
+    Promise.all(Array.from({ length: 8 }, worker)).then(() => {
+      if (bad.length) {
+        console.error("  " + bad.length + " of " + files.length + " files are not served as built:");
+        for (const b of bad.slice(0, 10)) console.error("    " + b);
+        process.exit(1);
+      }
+      console.log("  all " + files.length + " built files served as built");
+    });
+  ' "$1" "$2"
+}
+
 # deploy <app dir> <dist dir> <vercel project> <production url> <deep path to check>
 deploy() {
-  local app="$1" dist="$2" project="$3" url="$4" deep="$5" out deployment code
-  cp "$app/vercel.json" "$dist/vercel.json"
+  local app="$1" dist="$2" project="$3" url="$4" deep="$5" dir out deployment code
+  dir="$STAGE_ROOT/$project"
+  stage "$app" "$dist" "$dir"
   echo "Deploying $dist to Vercel project $project..."
-  out="$("${VERCEL[@]}" deploy "$dist" --yes "${TARGET[@]}" --project "$project" \
+  out="$("${VERCEL[@]}" deploy "$dir" --prebuilt --yes "${TARGET[@]}" --project "$project" \
     ${VERCEL_SCOPE:+--scope "$VERCEL_SCOPE"} --format json)"
   deployment="$(node -e 'const o = JSON.parse(process.argv[1]); console.log(o.deployment?.url ?? o.url ?? "")' "$out" 2>/dev/null || true)"
   [[ -n "$deployment" && "$deployment" != http* ]] && deployment="https://$deployment"
@@ -128,9 +206,7 @@ deploy() {
       exit 1
     fi
   done
-  if [[ "$(curl -s "$url/")" != "$(cat "$dist/index.html")" ]]; then
-    echo "  warning: $url/ does not serve the index.html just built yet; check again in a minute." >&2
-  fi
+  check_files "$dist" "$url"
   echo "  live: $url (checked / and $deep)"
 }
 
