@@ -11,7 +11,7 @@
  * On deployments that predate phone keys (contracts < v0.3) the guest may continue in a
  * wallet-only mode: reads and handoffs work, door check-in from the phone does not.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Address } from 'viem';
 import { deployment, network } from '../config/network';
 import { defaultCheckInKeyExpiry } from '@zylo/sdk/browser';
@@ -124,7 +124,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setStored(s);
         setPhoneKey(await phoneKeyAddress(s.wallet as Address));
       }
-      setPending(await loadPending().catch(() => null));
+      const saved = await loadPending().catch(() => null);
+      // A link started while this was loading wins over what storage held before it.
+      setPending((p) => p ?? saved);
       setLoaded(true);
     })().catch(() => setLoaded(true));
   }, []);
@@ -155,14 +157,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [wallet, supported, version, nonce]);
 
-  const startPendingLink = useCallback(async (ttlDays = DEFAULT_KEY_TTL_DAYS) => {
-    // Read the head before making the key: the wallet can only register it in a later block.
-    const [head, { now }] = await Promise.all([latestBlock(), signingNow()]);
-    const key = await newPendingPhoneKey();
-    const next: PendingLink = { key, expiresAt: defaultCheckInKeyExpiry(now, clampDays(ttlDays)), fromBlock: head > 5n ? head - 5n : 0n };
-    await savePending(next);
-    setPending(next);
-    return next;
+  // One key at a time: two overlapping calls would leave the stored key and the shown key apart.
+  const making = useRef<Promise<PendingLink> | null>(null);
+  const startPendingLink = useCallback((ttlDays = DEFAULT_KEY_TTL_DAYS) => {
+    making.current ??= (async () => {
+      // Read the head before making the key: the wallet can only register it in a later block.
+      const [head, { now }] = await Promise.all([latestBlock(), signingNow()]);
+      const key = await newPendingPhoneKey();
+      const next: PendingLink = { key, expiresAt: defaultCheckInKeyExpiry(now, clampDays(ttlDays)), fromBlock: head > 5n ? head - 5n : 0n };
+      await savePending(next);
+      setPending(next);
+      return next;
+    })().finally(() => {
+      making.current = null;
+    });
+    return making.current;
   }, []);
 
   const setPendingExpiry = useCallback(

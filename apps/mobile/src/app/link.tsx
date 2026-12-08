@@ -166,6 +166,7 @@ function FindWallet({ onManual }: { onManual(): void }) {
   const [cancelled, setCancelled] = useState(false);
   const [confirming, setConfirming] = useState<Address | null>(null);
   const making = useRef(false);
+  const attempts = useRef(0);
   const watch = useKeyRegistration(pending);
   const found = watch.matches;
 
@@ -184,13 +185,28 @@ function FindWallet({ onManual }: { onManual(): void }) {
     }
   };
 
-  // Make the key as soon as the screen opens. A key close to the expiry it asks for is replaced.
+  // Make the key as soon as the screen opens, and again whenever the screen is left without one
+  // (a key that never reached the screen, or one close to its expiry, which is replaced). A few
+  // tries at most, then the guest gets the error and a button.
   const stale = !!pending && pending.expiresAt <= Math.floor(Date.now() / 1000) + 600;
   useEffect(() => {
-    if (stale) void session.cancelPendingLink();
-    else if (!pending && !err) void create(days);
+    if (stale) {
+      void session.cancelPendingLink();
+      return;
+    }
+    if (pending) {
+      attempts.current = 0;
+      return;
+    }
+    if (creating || err) return;
+    if (attempts.current >= 3) {
+      setErr('This phone couldn’t set up its key. Check the connection and try again.');
+      return;
+    }
+    attempts.current += 1;
+    void create(days);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, stale]);
+  }, [pending, stale, creating, err]);
 
   // Found: the approval sheet (if open) gives way to the confirm step on this screen.
   const anyFound = found.length > 0;
@@ -289,7 +305,16 @@ function FindWallet({ onManual }: { onManual(): void }) {
           ) : (
             <>
               <Note tone="bad">{err}</Note>
-              <Button title="Try again" icon="refresh-cw" size="lg" full onPress={() => void create(days)} />
+              <Button
+                title="Try again"
+                icon="refresh-cw"
+                size="lg"
+                full
+                onPress={() => {
+                  attempts.current = 0;
+                  void create(days);
+                }}
+              />
             </>
           )
         ) : (
