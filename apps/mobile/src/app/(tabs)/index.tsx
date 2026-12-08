@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { sortForDiscover } from '../../chain/reads';
+import { AskAgentEntry } from '../../components/agent/AskAgentEntry';
 import { EventCard } from '../../components/EventCard';
 import { LinkBanner } from '../../components/LinkBanner';
 import { Screen } from '../../components/Screen';
@@ -41,6 +42,7 @@ export default function Discover() {
             </View>
           )}
           <LinkBanner />
+          {upcoming.length > 0 && <AskAgentEntry />}
           {events.loading && <Loading label="Reading events from the chain…" />}
           {!!events.error && !events.data && <Note tone="bad" title="Couldn’t load events">{friendlyError(events.error)}</Note>}
           {events.data && upcoming.length === 0 && <EmptyState icon="calendar" title="No upcoming events" body="When organizers publish events they appear here." />}

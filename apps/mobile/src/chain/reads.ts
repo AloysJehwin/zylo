@@ -262,3 +262,10 @@ export async function signingNow(timeoutMs = 2000): Promise<{ now: number; sourc
   ]);
   return chain === null ? { now: device, source: 'device' } : { now: chain, source: 'chain' };
 }
+
+// ------------------------------------------------------------------ booking agent
+
+/** The wallet's BNB balance (what pays a BNB event, and the network fee). */
+export function loadNativeBalance(wallet: Address): Promise<bigint> {
+  return publicClient.getBalance({ address: getAddress(wallet) });
+}

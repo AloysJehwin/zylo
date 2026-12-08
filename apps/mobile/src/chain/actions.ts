@@ -198,11 +198,11 @@ function withApprove(pay: ActionSpec, p: Omit<Parameters<typeof approveAction>[0
  * Book (or claim a waitlist offer). `coin` is the guest's pick for US-dollar events; other events
  * pay in their own coin.
  */
-export function bookAction(e: EventView, wallet: Address, quantity: number, viaOffer = false, pick?: TokenInfo): ActionSpec {
+export function bookAction(e: EventView, wallet: Address, quantity: number, viaOffer = false, pick?: TokenInfo, channel: string = APP_CHANNEL): ActionSpec {
   const t = requireTarget();
   const q = viaOffer ? 1 : quantity;
   const coin = payingCoin(e, pick);
-  const call = prepareBook(t, { event: e, quantity: q, channel: APP_CHANNEL, ...(e.anyUsd && coin ? { token: coin } : {}) });
+  const call = prepareBook(t, { event: e, quantity: q, channel, ...(e.anyUsd && coin ? { token: coin } : {}) });
   const unit = coin ?? e.token;
   const total = e.price * BigInt(q);
   const free = total === 0n;
@@ -241,7 +241,7 @@ export function bookAction(e: EventView, wallet: Address, quantity: number, viaO
     ],
     terms,
     prompt: prompt(
-      `Use the Zylo skill to book ${q} ${ticketsWord(q)} for Zylo event #${e.eventId} (“${e.name}”) on ${network.label} through channel "${APP_CHANNEL}" with my Agentic Wallet ${wallet}. ${
+      `Use the Zylo skill to book ${q} ${ticketsWord(q)} for Zylo event #${e.eventId} (“${e.name}”) on ${network.label} through channel "${channel}" with my Agentic Wallet ${wallet}. ${
         free
           ? 'It is free: send no BNB.'
           : erc20
@@ -251,7 +251,7 @@ export function bookAction(e: EventView, wallet: Address, quantity: number, viaO
       call,
       wallet,
     ),
-    cli: `zylo book ${e.eventId} --qty ${q}${payWithFlag(e.anyUsd, coin)} --channel ${APP_CHANNEL} --from ${wallet}${flag()}`,
+    cli: `zylo book ${e.eventId} --qty ${q}${payWithFlag(e.anyUsd, coin)} --channel ${channel} --from ${wallet}${flag()}`,
     waitingText: 'Waiting for your wallet… your tickets appear here as soon as the booking is on chain.',
     async watch() {
       const before = new Set((await ticketIdsOf(wallet)).map(String));
@@ -272,8 +272,8 @@ export function bookAction(e: EventView, wallet: Address, quantity: number, viaO
 }
 
 /** Booking as handoff steps: "1 of 2 · Allow Zylo to take $5 USDT", "2 of 2 · Book" (or just Book). */
-export function bookSteps(e: EventView, wallet: Address, quantity: number, viaOffer = false, pick?: TokenInfo): ActionSpec[] {
-  const book = bookAction(e, wallet, quantity, viaOffer, pick);
+export function bookSteps(e: EventView, wallet: Address, quantity: number, viaOffer = false, pick?: TokenInfo, channel: string = APP_CHANNEL): ActionSpec[] {
+  const book = bookAction(e, wallet, quantity, viaOffer, pick, channel);
   const coin = payingCoin(e, pick);
   const q = viaOffer ? 1 : quantity;
   if (!coin) return [book];
