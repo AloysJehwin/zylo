@@ -1,5 +1,10 @@
 # Zylo: fair booking for Agent ID holders on BNB Chain
 
+**Try it on BNB Smart Chain mainnet:**
+- **Android app:** [download zylo-1.1.0-bsc.apk](https://github.com/AloysJehwin/zylo/releases/latest/download/zylo-1.1.0-bsc.apk) ([release notes](https://github.com/AloysJehwin/zylo/releases/latest))
+- **Guest web app** (iPhone and desktop): https://zylo-guest.vercel.app
+- **Organizer console:** https://zylo-console.vercel.app
+
 Zylo is a shared, scalping-resistant **booking protocol**. One canonical contract holds the
 inventory and the rules. The guest app, AI assistants, the CLI and any other channel all book
 from it. Only **Binance Agent ID** holders can book. The per-identity cap is enforced on-chain,
