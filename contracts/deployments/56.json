@@ -1,0 +1,19 @@
+{
+  "admin": "0x22f5C23B892A28A790feA212Fd5C01D2c224Cbde",
+  "agentIdProbe": "0x977dCefdF7CaF7002eED63EAA571f6ff09A03365",
+  "agentIdRegistry": "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F",
+  "booking": "0x2958D89658AE279f985513616e3189F96b968E8D",
+  "chainId": 56,
+  "deployedAtBlock": 138177382,
+  "deployer": "0x22f5C23B892A28A790feA212Fd5C01D2c224Cbde",
+  "mockAgentIdRegistry": false,
+  "mockStablecoins": false,
+  "operatorRegistry": "0x098d18470D100fdc824727aC1D41Ca7831d56a92",
+  "rooms": "0x4aFf229c0E0541f4940584AC3Ed4b1f9EaA783D8",
+  "usdStablecoins": [
+    "0x55d398326f99059fF775485246999027B3197955",
+    "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+    "0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d",
+    "0xc5f0f7b66764F6ec8C8Dff7BA683102295E16409"
+  ]
+}

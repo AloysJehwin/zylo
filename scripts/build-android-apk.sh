@@ -5,10 +5,12 @@
 #   NETWORK=local RPC_URL=http://127.0.0.1:8549 DEPLOYMENTS_DIR=contracts/deployments/dev-mobile \
 #     scripts/build-android-apk.sh              # test build against a local dev chain
 #
-# Signing: set ZYLO_ANDROID_KEYSTORE (made by scripts/create-android-keystore.sh) to sign with your
-# own key; the script asks for its password. Without it the APK is signed with the debug key: fine
-# to try on your own phone, but don't hand it out, because later versions signed with a real key
-# can't update it.
+# Signing: scripts/create-android-keystore.sh makes your own key and records it in .env
+# (ZYLO_ANDROID_KEYSTORE, ZYLO_ANDROID_KEY_ALIAS, ZYLO_ANDROID_KEYSTORE_PASSWORD); this script then
+# signs with it without asking. Set ZYLO_ANDROID_KEYSTORE yourself to use another key (it asks for
+# the password unless ZYLO_ANDROID_KEYSTORE_PASSWORD is set). With no key at all the APK is signed
+# with the debug key: fine to try on your own phone, but don't hand it out, because later versions
+# signed with a real key can't update it.
 #
 # Needs: Node 24 (nvm), JDK 17, Android SDK (ANDROID_HOME or ~/Library/Android/sdk).
 set -euo pipefail
@@ -40,6 +42,14 @@ fi
 [[ -d "$ANDROID_HOME" ]] || { echo "Android SDK not found at $ANDROID_HOME" >&2; exit 1; }
 [[ -n "${JAVA_HOME:-}" ]] || { echo "JDK 17 not found (set JAVA_HOME)" >&2; exit 1; }
 
+# The signing key made by scripts/create-android-keystore.sh is recorded in .env. Only these three
+# values are read from it (the file isn't sourced), and the environment wins over .env.
+ENV_FILE="${ZYLO_ENV_FILE:-$ROOT/.env}"
+env_get() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true; }
+ZYLO_ANDROID_KEYSTORE="${ZYLO_ANDROID_KEYSTORE:-$(env_get ZYLO_ANDROID_KEYSTORE)}"
+ZYLO_ANDROID_KEY_ALIAS="${ZYLO_ANDROID_KEY_ALIAS:-$(env_get ZYLO_ANDROID_KEY_ALIAS)}"
+ZYLO_ANDROID_KEYSTORE_PASSWORD="${ZYLO_ANDROID_KEYSTORE_PASSWORD:-$(env_get ZYLO_ANDROID_KEYSTORE_PASSWORD)}"
+
 export EXPO_PUBLIC_ZYLO_NETWORK="$NETWORK"
 export ZYLO_DEPLOYMENTS_DIR="$DEPLOYMENTS_DIR"
 [[ -n "${RPC_URL:-}" ]] && export EXPO_PUBLIC_RPC_URL="$RPC_URL"
@@ -54,13 +64,19 @@ SIGNED=debug
 if [[ -n "${ZYLO_ANDROID_KEYSTORE:-}" ]]; then
   [[ -f "$ZYLO_ANDROID_KEYSTORE" ]] || { echo "Keystore not found: $ZYLO_ANDROID_KEYSTORE" >&2; exit 1; }
   ALIAS="${ZYLO_ANDROID_KEY_ALIAS:-zylo-upload}"
-  read -r -s -p "Keystore password for $ZYLO_ANDROID_KEYSTORE: " STORE_PW; echo
+  STORE_PW="${ZYLO_ANDROID_KEYSTORE_PASSWORD:-}"
+  if [[ -z "$STORE_PW" ]]; then
+    read -r -s -p "Keystore password for $ZYLO_ANDROID_KEYSTORE: " STORE_PW; echo
+  fi
   # The injected signing properties override the template's debug signing for release builds.
   # They live only in the generated (git-ignored) android/ folder and are removed after the build.
   cp "$PROPS" "$PROPS.orig"
   trap 'mv -f "$PROPS.orig" "$PROPS" 2>/dev/null || true' EXIT
   chmod 600 "$PROPS"
+  # The generated file has no newline at its end: start on a fresh line, or the first property
+  # would be glued to the template's last one (expo.inlineModules.watchedDirectories=[]).
   {
+    echo ""
     echo "android.injected.signing.store.file=$ZYLO_ANDROID_KEYSTORE"
     echo "android.injected.signing.store.password=$STORE_PW"
     echo "android.injected.signing.key.alias=$ALIAS"
@@ -76,7 +92,10 @@ echo "==> Building the release APK ($NETWORK, signed with the $SIGNED key)"
 
 VERSION="$(node -p "require('./app.config.js')().expo.version")"
 mkdir -p "$OUT_DIR"
-DEST="$OUT_DIR/zylo-$VERSION-$NETWORK$([[ $SIGNED == debug ]] && echo -test).apk"
+# (An `&&` inside $(...) would make this assignment fail under set -e for release builds.)
+SUFFIX=""
+[[ $SIGNED == debug ]] && SUFFIX="-test"
+DEST="$OUT_DIR/zylo-$VERSION-$NETWORK$SUFFIX.apk"
 cp android/app/build/outputs/apk/release/app-release.apk "$DEST"
 echo
 echo "APK: $DEST"

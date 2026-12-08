@@ -136,20 +136,22 @@ Three ways to hand it out, from least to most setup:
    manifest. On the web the phone key is kept in the browser's storage, not the phone's secure
    storage, and Profile says so.
 
-2. **Android APK (no Expo account).** Create your signing key once (you run this; it asks for a
-   password and stores nothing in the repo), then build:
+2. **Android APK (no Expo account).** Create your signing key once. The script generates a random
+   password, never prints it, and saves it to the macOS Keychain and to `.env` (gitignored) next
+   to the keystore's path, so builds sign without asking:
 
    ```bash
    scripts/create-android-keystore.sh
    ```
 
    ```bash
-   ZYLO_ANDROID_KEYSTORE=~/.zylo/zylo-upload.jks EXPO_PUBLIC_APP_URL=https://zylo-guest.vercel.app scripts/build-android-apk.sh
+   EXPO_PUBLIC_APP_URL=https://zylo-guest.vercel.app scripts/build-android-apk.sh
    ```
 
    The APK lands in `apps/mobile/dist-android/`. Guests install it after allowing installs from
-   their browser or file app. Keep the keystore and its password: every update must be signed
-   with the same key. Set `EXPO_PUBLIC_APP_URL` so room invites are web links that also work for
+   their browser or file app. Back up `~/.zylo/zylo-upload.jks` together with its password (the
+   `ZYLO_ANDROID_KEYSTORE_PASSWORD` line in `.env`, or the Keychain item): every update must be
+   signed with the same key. Set `EXPO_PUBLIC_APP_URL` so room invites are web links that also work for
    friends without the APK. Without a keystore the script makes a debug-signed `-test.apk` for
    your own phone only.
 
