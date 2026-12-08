@@ -66,7 +66,7 @@ export const REDEEM_METHOD = ['None', 'SignedCheckIn', 'OnChainPresentation', 'C
 export type RedeemMethodName = (typeof REDEEM_METHOD)[number];
 
 /** Channel labels whose booking counts are shown by default (self-reported attribution). */
-export const KNOWN_CHANNELS = ['storefront-a', 'storefront-b', 'web', 'claude', 'mcp', 'cli'] as const;
+export const KNOWN_CHANNELS = ['storefront-a', 'storefront-b', 'web', 'claude', 'mcp', 'cli', 'zylo-agent'] as const;
 
 /** Every custom error a Zylo booking flow can revert with (booking + registry + tokens). */
 export const ZYLO_ERRORS_ABI: Abi = (() => {
