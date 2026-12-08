@@ -62,7 +62,7 @@ module.exports = () => {
       name: 'Zylo',
       slug: 'zylo',
       scheme: 'zylo',
-      version: '1.1.0',
+      version: '1.1.1',
       description: 'Fair event booking for Binance Agent ID holders on BNB Chain.',
       orientation: 'portrait',
       icon: './assets/icon.png',
@@ -74,12 +74,12 @@ module.exports = () => {
       ios: {
         supportsTablet: false,
         bundleIdentifier: 'app.zylo.guest',
-        buildNumber: '2',
+        buildNumber: '3',
         config: { usesNonExemptEncryption: false },
       },
       android: {
         package: 'app.zylo.guest',
-        versionCode: 2,
+        versionCode: 3,
         // Only the camera is needed (door and invite QR codes). No microphone, no storage, and no
         // "display over other apps" (the Expo template adds it for the dev menu; release builds
         // don't need it, and it looks alarming on an APK install screen).

@@ -1,7 +1,7 @@
 # Zylo: fair booking for Agent ID holders on BNB Chain
 
 **Try it on BNB Smart Chain mainnet:**
-- **Android app:** [download zylo-1.1.0-bsc.apk](https://github.com/AloysJehwin/zylo/releases/latest/download/zylo-1.1.0-bsc.apk) ([release notes](https://github.com/AloysJehwin/zylo/releases/latest))
+- **Android app:** [download the latest APK](https://github.com/AloysJehwin/zylo/releases/latest/download/zylo-android.apk) ([release notes](https://github.com/AloysJehwin/zylo/releases/latest))
 - **Guest web app** (iPhone and desktop): https://zylo-guest.vercel.app
 - **Organizer console:** https://zylo-console.vercel.app
 
