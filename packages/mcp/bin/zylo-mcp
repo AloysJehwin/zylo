@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run the Zylo MCP server (stdio) from a checkout. Reads and call preparation only.
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
+exec "$ROOT/node_modules/.bin/tsx" "$ROOT/packages/mcp/src/index.ts" "$@"
