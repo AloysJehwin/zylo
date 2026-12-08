@@ -111,12 +111,22 @@ ready" and can't book (the build prints a warning).
 
 Three ways to hand it out, from least to most setup:
 
-1. **Web link (every phone, no install).** Build, then upload `apps/mobile/dist` to any static
-   host that serves `index.html` for unknown paths (single-page app):
+1. **Web link (every phone, no install).** The guest app is hosted on Vercel at
+   https://zylo-guest.vercel.app, next to the organizer console at https://zylo-console.vercel.app.
+   After a contract deploy, rebuild and redeploy both with one command:
 
    ```bash
-   EXPO_PUBLIC_ZYLO_NETWORK=bsc pnpm mobile:export
+   scripts/deploy-web.sh
    ```
+
+   It builds both for `bsc` (the guest app with `expo export --clear` and
+   `EXPO_PUBLIC_APP_URL=https://zylo-guest.vercel.app`), deploys them to Vercel production and
+   checks that the live URLs answer. It refuses to run until `contracts/deployments/56.json`
+   exists, and needs the Vercel CLI logged in once (`npx vercel login`, you run it).
+   `apps/mobile/vercel.json` and `apps/web/vercel.json` serve `index.html` for every unknown path,
+   so deep links such as `/room/12` open directly. Any other static host works too: export with
+   `EXPO_PUBLIC_ZYLO_NETWORK=bsc pnpm mobile:export` and serve `apps/mobile/dist` as a
+   single-page app.
 
    Room invites from the web build use the site's own address (`https://<host>/room/12`), so
    friends can open them in any browser. Guests can "Add to Home Screen"; the page has an icon and
@@ -131,7 +141,7 @@ Three ways to hand it out, from least to most setup:
    ```
 
    ```bash
-   ZYLO_ANDROID_KEYSTORE=~/.zylo/zylo-upload.jks EXPO_PUBLIC_APP_URL=https://<your web host> scripts/build-android-apk.sh
+   ZYLO_ANDROID_KEYSTORE=~/.zylo/zylo-upload.jks EXPO_PUBLIC_APP_URL=https://zylo-guest.vercel.app scripts/build-android-apk.sh
    ```
 
    The APK lands in `apps/mobile/dist-android/`. Guests install it after allowing installs from
