@@ -7,7 +7,7 @@
 #   scripts/deploy-web.sh guest           # guest app only
 #   scripts/deploy-web.sh --preview       # preview deployments instead of production
 #
-# Sites (static single-page apps; apps/*/vercel.json sends unknown paths to index.html):
+# Sites (static single-page apps; apps/*/vercel.json sends unknown page paths to index.html):
 #   organizer console  apps/web    -> https://zylo-console.vercel.app
 #   guest app          apps/mobile -> https://zylo-guest.vercel.app  (expo export --clear)
 #
@@ -121,13 +121,19 @@ stage() {
   local app="$1" dist="$2" out="$3/.vercel/output"
   mkdir -p "$out"
   cp -R "$dist" "$out/static"
+  # shellcheck disable=SC2016 # "$schema" below is a JSON key in JavaScript, not a shell variable
   node -e '
     const fs = require("node:fs");
     const [vercelJson, configJson] = process.argv.slice(1);
     const v = JSON.parse(fs.readFileSync(vercelJson, "utf8"));
-    // Only simple sources like "/(.*)" or "/assets/(.*)": they read the same as a regex.
+    for (const key of Object.keys(v)) {
+      if (!["$schema", "rewrites", "headers"].includes(key)) throw new Error(vercelJson + ": " + key + " is not supported here");
+    }
+    // Sources must be plain regex-style paths such as "/((?!assets/).*)": they then mean the same
+    // to vercel.json (path-to-regexp) and to a Build Output API route.
     const src = (s) => {
-      if (!/^(\/[A-Za-z0-9_-]+)*\/\(\.\*\)$/.test(s)) throw new Error(vercelJson + ": unsupported source " + s);
+      if (!/^\/[A-Za-z0-9_\-/.()*?!|]*$/.test(s) || /:/.test(s)) throw new Error(vercelJson + ": unsupported source " + s);
+      new RegExp(s);
       return "^" + s + "$";
     };
     const routes = [
